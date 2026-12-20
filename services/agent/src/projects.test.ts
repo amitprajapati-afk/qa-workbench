@@ -108,3 +108,25 @@ describe("publicProjects", () => {
     for (const bad of ["secret", "SHOP_PASS", ".auth", "baseURL", "x.test", "testPaymentNote"]) expect(s).not.toContain(bad);
   });
 });
+
+describe("loadProjectsLenient", () => {
+  it("returns good projects plus a generic error per bad file, logging detail separately", async () => {
+    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { loadProjectsLenient } = await import("./projects.js");
+    const dir = await mkdtemp(join(tmpdir(), "proj-"));
+    await writeFile(join(dir, "good.json"), JSON.stringify({ name: "good", envs: { a: { baseURL: "https://x.example" } } }));
+    await writeFile(join(dir, "bad.json"), '{"name":"bad","envs":{"a":{"baseURL":"SECRET-FRAGMENT"}},"credentials":5}');
+    const logged: string[] = [];
+    const r = await loadProjectsLenient(dir, (f, e) => logged.push(`${f}:${String(e)}`));
+    expect(r.projects.map((p) => p.name)).toEqual(["good"]);
+    expect(r.errors).toEqual([{ file: "bad.json", message: "invalid project file" }]);
+    expect(JSON.stringify(r.errors)).not.toContain("SECRET-FRAGMENT");
+    expect(logged).toHaveLength(1);
+  });
+  it("missing dir yields nothing", async () => {
+    const { loadProjectsLenient } = await import("./projects.js");
+    expect(await loadProjectsLenient("/nonexistent-dir-xyz")).toEqual({ projects: [], errors: [] });
+  });
+});

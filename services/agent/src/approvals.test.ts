@@ -63,12 +63,35 @@ describe("ApprovalGate", () => {
 });
 
 describe("ApprovalGate decidedBy", () => {
+  it("does not leak the decider entry once read, on approve or reject", async () => {
+    const g = new ApprovalGate();
+    for (const d of ["approved", "rejected"] as const) {
+      const p = g.request("r1", 1);
+      g.resolve("r1", 1, d, "x@example.com");
+      await p;
+      expect(g.decidedBy("r1", 1)).toBe("x@example.com");
+      expect((g as unknown as { deciders: Map<string, string> }).deciders.size).toBe(0);
+    }
+  });
   it("records who decided, readable once after the decision", async () => {
     const g = new ApprovalGate();
     const p = g.request("r9", 1);
-    g.resolve("r9", 1, "rejected", "a@devxlabs.ai");
+    g.resolve("r9", 1, "rejected", "a@example.com");
     await p;
-    expect(g.decidedBy("r9", 1)).toBe("a@devxlabs.ai");
+    expect(g.decidedBy("r9", 1)).toBe("a@example.com");
     expect(g.decidedBy("r9", 1)).toBeUndefined();
+  });
+});
+
+import { approvalTimeoutFor } from "./approvals.js";
+describe("approvalTimeoutFor", () => {
+  it("derives min(15 min, run - 60 s) floored at 30 s", () => {
+    expect(approvalTimeoutFor(600_000)).toBe(540_000);
+    expect(approvalTimeoutFor(3_600_000)).toBe(900_000);
+    expect(approvalTimeoutFor(60_000)).toBe(30_000);
+    expect(approvalTimeoutFor(1)).toBe(30_000);
+  });
+  it("is strictly below the run timeout whenever the run timeout is > 90 s", () => {
+    for (const t of [91_000, 120_000, 600_000, 5_000_000]) expect(approvalTimeoutFor(t)).toBeLessThan(t);
   });
 });

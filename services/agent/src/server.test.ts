@@ -139,19 +139,24 @@ describe("GET /projects", () => {
           ],
         },
       ],
+      errors: [],
     });
     for (const bad of ["secret", "SHOP_PASS", ".auth", "baseURL", "shop.test", "4242"]) expect(text).not.toContain(bad);
   });
   it("returns an empty list when the projects dir does not exist", async () => {
     const { call } = await start({ projectsDir: join(dir, "nope") });
-    expect(await (await call("GET", "/projects")).json()).toEqual({ projects: [] });
+    expect(await (await call("GET", "/projects")).json()).toEqual({ projects: [], errors: [] });
   });
-  it("reports a bad project file by name instead of hiding it", async () => {
-    await writeFile(join(projectsDir, "bad.json"), "{ nope");
+  it("one bad project file does not hide the good ones; error is generic", async () => {
+    await writeFile(join(projectsDir, "bad.json"), '{"name":"bad","envs":"FRAGMENT-xyz"}');
     const { call } = await start();
     const res = await call("GET", "/projects");
-    expect(res.status).toBe(500);
-    expect(((await res.json()) as { error: string }).error).toContain("bad.json");
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    const body = JSON.parse(text);
+    expect(body.projects.map((p: { name: string }) => p.name)).toEqual(["shop"]);
+    expect(body.errors).toEqual([{ file: "bad.json", message: "invalid project file" }]);
+    expect(text).not.toContain("FRAGMENT-xyz");
   });
 });
 
@@ -302,6 +307,40 @@ describe("queue, cap re-check and stop", () => {
       if (!saved) await new Promise((r) => setTimeout(r, 10));
     }
     expect(saved?.status).toBe("passed");
+  });
+});
+
+describe("run persistence and end states", () => {
+  it("a failing run-file write does not crash, and the final status still gets written", async () => {
+    const writes: { id: string; status: string }[] = [];
+    let failFirst = true;
+    const writeRun = async (_d: string, id: string, body: string) => {
+      if (failFirst) {
+        failFirst = false;
+        throw new Error("EIO");
+      }
+      writes.push({ id, status: (JSON.parse(body) as Run).status });
+    };
+    const rejections: unknown[] = [];
+    const onRej = (e: unknown) => rejections.push(e);
+    process.on("unhandledRejection", onRej);
+    try {
+      const { call } = await start({ writeRun });
+      const run = (await (await call("POST", "/runs", { prompt: "x", url: "https://a.test" })).json()) as Run;
+      await settled(call, run.id, "passed");
+      await waitFor(() => writes.some((w) => w.id === run.id && w.status === "passed"));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onRej);
+    }
+  });
+
+  it("a stream that ends without a result is 'agent ended without a result', not 'run stopped'", async () => {
+    const runner: RunnerFn = async () => {}; // returns without any terminal status
+    const { call } = await start({ runner });
+    const run = (await (await call("POST", "/runs", { prompt: "x", url: "https://a.test" })).json()) as Run;
+    const done = await settled(call, run.id, "error");
+    expect(done.error).toBe("agent ended without a result");
   });
 });
 

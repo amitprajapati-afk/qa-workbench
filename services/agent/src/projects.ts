@@ -66,6 +66,43 @@ export async function loadProjects(dir: string): Promise<Project[]> {
   return out;
 }
 
+export interface ProjectLoadError {
+  file: string;
+  /** Generic on purpose: no file fragments reach clients. The detail is logged server-side. */
+  message: string;
+}
+
+/**
+ * Like loadProjects, but one bad file does not hide the good ones: returns the projects that
+ * loaded plus a generic error entry per bad file. `onError` receives the detail (server-side log).
+ */
+export async function loadProjectsLenient(
+  dir: string,
+  onError: (file: string, err: unknown) => void = () => {},
+): Promise<{ projects: Project[]; errors: ProjectLoadError[] }> {
+  let files: string[];
+  try {
+    files = await readdir(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { projects: [], errors: [] };
+    throw err;
+  }
+  const projects: Project[] = [];
+  const errors: ProjectLoadError[] = [];
+  for (const f of files.sort()) {
+    if (!f.endsWith(".json") || f === "projects.example.json") continue;
+    const name = f.slice(0, -".json".length);
+    if (!NAME_RE.test(name)) continue;
+    try {
+      projects.push(await getProject(dir, name));
+    } catch (err) {
+      onError(f, err);
+      errors.push({ file: f, message: "invalid project file" });
+    }
+  }
+  return { projects, errors };
+}
+
 export async function getProject(dir: string, name: string): Promise<Project> {
   if (!NAME_RE.test(name)) throw new Error(`invalid project name: ${JSON.stringify(name)}`);
   let project: Project;

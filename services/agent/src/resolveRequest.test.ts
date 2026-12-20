@@ -74,6 +74,23 @@ describe("resolveRequest", () => {
       expect(e.message).toMatch(/http\(s\)/);
     },
   );
+  it.each(["https://user:pass@foo.test/", "https://user@foo.test/", "http://:pw@foo.test/"])(
+    "rejects url with embedded credentials %j",
+    async (url) => {
+      const e = await resolveRequest(dir, req({ url })).catch((x) => x);
+      expect(e).toBeInstanceOf(RequestError);
+      expect(e.message).toMatch(/credentials/);
+      expect(e.message).not.toContain("foo.test");
+    },
+  );
+  it("rejects urls longer than 2048 characters, accepts exactly 2048", async () => {
+    const base = "https://foo.test/";
+    const ok = base + "a".repeat(2048 - base.length);
+    expect((await resolveRequest(dir, req({ url: ok }))).env.baseURL).toBe(ok);
+    const e = await resolveRequest(dir, req({ url: ok + "a" })).catch((x) => x);
+    expect(e).toBeInstanceOf(RequestError);
+    expect(e.message).toMatch(/too long/);
+  });
   it("neither project nor url -> 400-class error", async () => {
     const e = await resolveRequest(dir, req({})).catch((x) => x);
     expect(e).toBeInstanceOf(RequestError);

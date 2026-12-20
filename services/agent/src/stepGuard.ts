@@ -19,6 +19,8 @@ export const newGuardState = (): GuardState => ({ halted: false, cleared: new Se
 /** A plan can be set exactly once per run. */
 export const canSetPlan = (steps: readonly Step[]) => steps.length === 0;
 
+const APPROVED_PREFIX = "approved by ";
+
 export interface GuardResult {
   proceed: boolean;
   message: string;
@@ -65,7 +67,10 @@ export async function guardRunningStep(o: {
     emit({ type: "approval.requested", runId: run.id, index: step.index });
     const decision = await gate.request(run.id, step.index);
     setRun("running"); // never leave the run stuck awaiting_approval
-    if (decision === "rejected") return fail(`rejected by ${gate.decidedBy?.(run.id, step.index) ?? "a reviewer"}`);
+    // Read on BOTH outcomes: the gate forgets the decider as soon as it is read.
+    const by = gate.decidedBy?.(run.id, step.index) ?? "a reviewer";
+    if (decision === "rejected") return fail(`rejected by ${by}`);
+    step.note = `${APPROVED_PREFIX}${by}`;
   }
 
   state.cleared.add(step.index);
@@ -100,7 +105,9 @@ export async function guardReportStep(o: {
     return { proceed: false, message: step.note };
   }
   step.status = status;
-  if (o.note) step.note = o.note;
+  if (status === "failed") state.halted = true; // the model cannot continue past a failure it reported itself
+  // Keep the approver's identity when the model adds its own note.
+  if (o.note) step.note = step.note?.startsWith(APPROVED_PREFIX) ? `${o.note} (${step.note})` : o.note;
   if (o.locator) step.locator = o.locator;
   step.endedAt = Date.now();
   emit({ type: "step", runId: run.id, step: { ...step } });

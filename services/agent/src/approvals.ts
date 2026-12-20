@@ -10,6 +10,14 @@ export function stepPolicy(env: { kind: EnvKind; readOnly: boolean }, step: { mu
   return env.kind === "production" ? "approve" : "none";
 }
 
+/**
+ * How long a reviewer has to decide. Strictly below the run timeout (otherwise a late approver
+ * loses the whole run): min(15 min, runTimeoutMs - 60 s), floored at 30 s.
+ */
+export function approvalTimeoutFor(runTimeoutMs: number): number {
+  return Math.max(30_000, Math.min(900_000, runTimeoutMs - 60_000));
+}
+
 interface Pending {
   runId: string;
   settle: (d: Decision) => void;

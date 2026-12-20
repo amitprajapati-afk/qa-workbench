@@ -10,6 +10,8 @@ export interface ResolvedRequest {
   env: EnvConfig;
 }
 
+const MAX_URL_LENGTH = 2048;
+
 export async function resolveRequest(projectsDir: string, req: RunRequest): Promise<ResolvedRequest> {
   if (req.project) {
     let project: Project;
@@ -25,6 +27,7 @@ export async function resolveRequest(projectsDir: string, req: RunRequest): Prom
     return { project, envName, env };
   }
   if (req.url) {
+    if (req.url.length > MAX_URL_LENGTH) throw new RequestError(`url is too long (max ${MAX_URL_LENGTH} characters)`);
     let u: URL;
     try {
       u = new URL(req.url);
@@ -32,6 +35,7 @@ export async function resolveRequest(projectsDir: string, req: RunRequest): Prom
       throw new RequestError("url must be an http(s) URL");
     }
     if (u.protocol !== "http:" && u.protocol !== "https:") throw new RequestError("url must be an http(s) URL");
+    if (u.username || u.password) throw new RequestError("url must not contain credentials (user:pass@)");
     return { envName: "adhoc", env: { baseURL: req.url, kind: "production", readOnly: false } };
   }
   throw new RequestError("project or url is required");

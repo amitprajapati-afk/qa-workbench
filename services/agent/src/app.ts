@@ -1,20 +1,19 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import { runAgent } from "./agent.js";
-import { ApprovalGate } from "./approvals.js";
+import { ApprovalGate, approvalTimeoutFor } from "./approvals.js";
 import { Screencast } from "./screencast.js";
 import { CapExceededError, capReachedMessage, type CostSink } from "./cost.js";
 import { checkHttp, checkUpgrade, parseJsonBody } from "./requestGuard.js";
 import { DEV_ORIGINS, WsTickets, corsHeaders, resolveUser, type IdentityConfig } from "./identity.js";
 import { collectSecrets, redactDeep } from "./redact.js";
 import { listRunsRedacted, persistRun, safeEvent } from "./sinks.js";
+import { SerialWriter, writeRunFileAtomic } from "./persistQueue.js";
 import { RunQueue } from "./runQueue.js";
 import { RunTracker, withLeasedBrowser, withTimeout, type Stoppable } from "./runSupport.js";
 import type { BrowserLease, BrowserProvider } from "./browser/provider.js";
-import { loadProjects, publicProjects, type EnvConfig, type Project } from "./projects.js";
+import { loadProjectsLenient, publicProjects, type EnvConfig, type Project } from "./projects.js";
 import { RequestError, resolveRequest } from "./resolveRequest.js";
 import { resolveStorageState } from "./storageState.js";
 import { isTerminal, type Run, type RunRequest, type WorkbenchEvent } from "./types.js";
@@ -37,10 +36,14 @@ export interface ServerDeps {
   maxConcurrent?: number;
   runTimeoutMs?: number;
   cleanupTimeoutMs?: number;
+  /** Defaults to approvalTimeoutFor(runTimeoutMs): strictly below the run timeout. */
+  approvalTimeoutMs?: number;
   shutdownGraceMs?: number;
   /** Environment used to look up project credential values (for redaction). Defaults to process.env. */
   env?: NodeJS.ProcessEnv;
   now?: () => number;
+  /** Test seam: replaces the run-file writer (default: atomic write into runsDir). */
+  writeRun?: (dir: string, id: string, body: string) => Promise<void>;
   /** Test seam: replaces project/env/url resolution. */
   resolveRequest?: typeof resolveRequest;
 }
@@ -124,10 +127,13 @@ route("GET", /^\/runs$/, "/runs", ({ res }, a) => json(res, 200, listRunsRedacte
 
 route("GET", /^\/projects$/, "/projects", async ({ res }, a) => {
   try {
-    json(res, 200, { projects: publicProjects(await loadProjects(a.deps.projectsDir)) });
+    const { projects, errors } = await loadProjectsLenient(a.deps.projectsDir, (file, err) =>
+      console.error(`project file ${file} is invalid: ${err instanceof Error ? err.message : String(err)}`),
+    );
+    json(res, 200, { projects: publicProjects(projects), errors });
   } catch (err) {
-    // The message names the offending file (see loadProjects); it carries no secrets.
-    json(res, 500, { error: `failed to load projects: ${err instanceof Error ? err.message : String(err)}` });
+    console.error("failed to read projects dir", err instanceof Error ? err.message : err);
+    json(res, 500, { error: "failed to load projects" });
   }
 });
 
@@ -149,7 +155,7 @@ export function createServer(deps: ServerDeps) {
   const clients = new Set<WebSocket>();
   const runs = new Map<string, Run>();
   const aborts = new Map<string, AbortController>();
-  const gate = new ApprovalGate();
+  const gate = new ApprovalGate(deps.approvalTimeoutMs ?? approvalTimeoutFor(runTimeoutMs));
   const tickets = new WsTickets();
   const queue = new RunQueue(deps.maxConcurrent ?? 3);
   const tracker = new RunTracker();
@@ -168,11 +174,19 @@ export function createServer(deps: ServerDeps) {
     for (const ws of clients) if (ws.readyState === WebSocket.OPEN) ws.send(payload);
   }
 
-  async function persist(run: Run) {
-    await persistRun(run, secretsFor, async (id, body) => {
-      await mkdir(runsDir, { recursive: true });
-      await writeFile(path.join(runsDir, `${id}.json`), body);
-    });
+  // Writes per run are serialized (tmp file + rename); a failed write is logged, never thrown.
+  const writer = new SerialWriter(
+    (id, body) => (deps.writeRun ?? writeRunFileAtomic)(runsDir, id, body),
+    (id, err) => console.error(`failed to persist run ${id}:`, err instanceof Error ? err.message : err),
+  );
+  /** Never rejects. Resolves once this snapshot (and every earlier write for the run) is on disk. */
+  function persist(run: Run): Promise<void> {
+    try {
+      return persistRun(run, secretsFor, (id, body) => writer.enqueue(id, body)).catch(() => {});
+    } catch (err) {
+      console.error(`failed to snapshot run ${run.id}:`, err instanceof Error ? err.message : err);
+      return Promise.resolve();
+    }
   }
 
   function setStatus(run: Run, status: Run["status"], error?: string) {
@@ -223,10 +237,15 @@ export function createServer(deps: ServerDeps) {
                   }),
               },
               (lease) =>
-                runner(run, project, envCfg, (e) => void (broadcast(e), persist(run)), ac.signal, lease.cdpEndpoint, ledger, gate),
+                runner(run, project, envCfg, (e) => {
+                    broadcast(e);
+                    void persist(run);
+                  }, ac.signal, lease.cdpEndpoint, ledger, gate),
             );
             if (timedOut) setStatus(run, "error", "run timed out");
-            else if (!isTerminal(run.status)) setStatus(run, "error", "run stopped");
+            else if (!isTerminal(run.status)) {
+              setStatus(run, "error", ac.signal.aborted ? "run stopped" : "agent ended without a result");
+            }
           } catch (err) {
             if (timedOut) setStatus(run, "error", "run timed out");
             else if (ac.signal.aborted) setStatus(run, "error", "run stopped");
@@ -249,7 +268,7 @@ export function createServer(deps: ServerDeps) {
         setStatus(run, "error", err instanceof Error ? err.message : String(err));
       }
     } finally {
-      await persist(run).catch(() => {});
+      await persist(run); // waits for the run's write chain to drain
       aborts.delete(run.id);
     }
   }

@@ -176,9 +176,55 @@ describe("browserActionAllowed", () => {
 describe("rejection identity", () => {
   it("puts the approver's identity in the step note", async () => {
     const { run, step, emit } = setup({}, { mutating: true });
-    const gate: GuardGate = { request: async () => "rejected", decidedBy: () => "a@devxlabs.ai" };
+    const gate: GuardGate = { request: async () => "rejected", decidedBy: () => "a@example.com" };
     const r = await guardRunningStep({ run, step, gate, emit, state: newGuardState() });
     expect(r.proceed).toBe(false);
-    expect(step.note).toBe("rejected by a@devxlabs.ai");
+    expect(step.note).toBe("rejected by a@example.com");
+  });
+});
+
+describe("approval identity (approve path)", () => {
+  it("reads decidedBy on approve and records it in the step note", async () => {
+    const { run, step, emit } = setup({}, { mutating: true });
+    let reads = 0;
+    const gate: GuardGate = { request: async () => "approved", decidedBy: () => (reads++, "b@example.com") };
+    const r = await guardRunningStep({ run, step, gate, emit, state: newGuardState() });
+    expect(r.proceed).toBe(true);
+    expect(reads).toBe(1);
+    expect(step.note).toBe("approved by b@example.com");
+  });
+  it("falls back to 'a reviewer' when the identity is unknown", async () => {
+    const { run, step, emit } = setup({}, { mutating: true });
+    await guardRunningStep({ run, step, gate: gateReturning("approved"), emit, state: newGuardState() });
+    expect(step.note).toBe("approved by a reviewer");
+  });
+  it("keeps the approver when the model later reports the step passed with its own note", async () => {
+    const { run, step, emit } = setup({}, { mutating: true });
+    const state = newGuardState();
+    const gate: GuardGate = { request: async () => "approved", decidedBy: () => "b@example.com" };
+    await guardRunningStep({ run, step, gate, emit, state });
+    await guardReportStep({ run, step, status: "passed", note: "order placed", gate, emit, state });
+    expect(step.note).toBe("order placed (approved by b@example.com)");
+  });
+});
+
+describe("model-reported failure halts the run", () => {
+  it("failed latches halted; later reports and browser tools are refused", async () => {
+    const a = setup({ envKind: "test" } as Partial<Run>, { status: "running" });
+    const state = newGuardState();
+    const r = await guardReportStep({ run: a.run, step: a.step, status: "failed", note: "boom", gate: gateReturning("approved"), emit: a.emit, state });
+    expect(r.proceed).toBe(true);
+    expect(state.halted).toBe(true);
+    const next: Step = { index: 2, text: "next", status: "pending" };
+    const r2 = await guardReportStep({ run: a.run, step: next, status: "running", gate: gateReturning("approved"), emit: a.emit, state });
+    expect(r2.proceed).toBe(false);
+    expect(next.status).toBe("pending");
+    expect(hookDecision("mcp__playwright__browser_click", [a.step], { ...a.run, ...state }).deny).toBe(true);
+  });
+  it("passed/skipped do not halt", async () => {
+    const a = setup({ envKind: "test" } as Partial<Run>, { status: "running" });
+    const state = newGuardState();
+    await guardReportStep({ run: a.run, step: a.step, status: "passed", gate: gateReturning("approved"), emit: a.emit, state });
+    expect(state.halted).toBe(false);
   });
 });

@@ -11,6 +11,8 @@ import { canSetPlan, guardReportStep, newGuardState } from "./stepGuard.js";
 import { buildToolPolicy } from "./toolPolicy.js";
 import { collectSecrets } from "./redact.js";
 import { makeFillSecret } from "./fillSecret.js";
+import { buildSessionOptions } from "./agentOptions.js";
+import { finalStatus } from "./finalStatus.js";
 
 type Emit = (e: WorkbenchEvent) => void;
 
@@ -146,17 +148,13 @@ export async function runAgent(
     prompt: run.prompt,
     options: {
       systemPrompt: systemPrompt(run, project, env, conventions),
-      mcpServers: {
-        workbench: reporter,
-        playwright: {
-          command: "npx",
-          args: ["-y", "@playwright/mcp@latest", "--cdp-endpoint", cdpEndpoint],
-        },
-      },
+      ...buildSessionOptions({
+        cdpEndpoint,
+        env: process.env,
+        mcpServers: { workbench: reporter },
+        abortController: abortFrom(signal),
+      }),
       ...buildToolPolicy(() => ({ envKind: run.envKind, readOnly: run.readOnly, steps, secrets, ...guardState })),
-      permissionMode: "bypassPermissions",
-      maxTurns: 80,
-      abortController: abortFrom(signal),
     },
   });
 
@@ -169,10 +167,14 @@ export async function runAgent(
     ledger,
     emit,
   );
+  let loggedInit = false;
   try {
   for await (const msg of stream) {
     const m = msg as any;
-    if (m.type === "assistant") {
+    if (m.type === "system" && m.subtype === "init" && !loggedInit) {
+      loggedInit = true;
+      logInit(run.id, m); // server-side only; never broadcast
+    } else if (m.type === "assistant") {
       costs.addUsage(m.message?.usage);
       for (const block of m.message?.content ?? []) {
         if (block.type === "text" && block.text?.trim()) {
@@ -183,10 +185,11 @@ export async function runAgent(
       }
     } else if (m.type === "result") {
       await costs.onResult(m);
-      const failed = steps.some((s) => s.status === "failed") || m.is_error;
-      run.status = failed ? "failed" : "passed";
+      const fin = finalStatus(steps, Boolean(m.is_error));
+      run.status = fin.status;
+      if (fin.error) run.error = fin.error;
       run.endedAt = Date.now();
-      emit({ type: "run.status", runId: run.id, status: run.status });
+      emit({ type: "run.status", runId: run.id, status: run.status, ...(fin.error ? { error: fin.error } : {}) });
     }
   }
   } finally {
@@ -199,4 +202,19 @@ function abortFrom(signal: AbortSignal) {
   if (signal.aborted) ac.abort();
   else signal.addEventListener("abort", () => ac.abort(), { once: true });
   return ac;
+}
+
+/** Server-side log of what the SDK session actually loaded (names only, no values), to confirm lockdown on a live run. */
+export function logInit(runId: string, m: any, log: (line: string) => void = console.log) {
+  log(
+    `[run ${runId}] sdk init: ${JSON.stringify({
+      model: m?.model,
+      permissionMode: m?.permissionMode,
+      tools: m?.tools,
+      mcp_servers: m?.mcp_servers,
+      plugins: m?.plugins?.map?.((p: any) => p?.name),
+      skills: m?.skills,
+      agents: m?.agents,
+    })}`,
+  );
 }
