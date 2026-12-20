@@ -82,25 +82,40 @@ interface StorageState {
   origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
 }
 
-async function applyStorageState(endpoint: string, file: string): Promise<void> {
+async function applyStorageState(endpoint: string, file: string, budgetMs: number): Promise<void> {
   const state = JSON.parse(await readFile(file, "utf8")) as StorageState;
-  const browser = await chromium.connectOverCDP(endpoint);
-  try {
-    const context = browser.contexts()[0] ?? (await browser.newContext());
-    if (state.cookies?.length) await context.addCookies(state.cookies);
-    for (const o of state.origins ?? []) {
-      if (!o.localStorage?.length) continue;
-      await context.addInitScript(
-        ({ origin, items }) => {
-          if (location.origin !== origin) return;
-          for (const { name, value } of items) localStorage.setItem(name, value);
-        },
-        { origin: o.origin, items: o.localStorage },
-      );
+  const work = (async () => {
+    const browser = await chromium.connectOverCDP(endpoint, { timeout: budgetMs });
+    try {
+      const context = browser.contexts()[0] ?? (await browser.newContext());
+      if (state.cookies?.length) await context.addCookies(state.cookies);
+      // localStorage must live in the browser profile itself: init scripts die with this CDP client.
+      for (const o of state.origins ?? []) {
+        if (!o.localStorage?.length) continue;
+        const page = await context.newPage();
+        try {
+          await page.goto(o.origin, { waitUntil: "domcontentloaded", timeout: budgetMs });
+          await page.evaluate((items) => {
+            for (const { name, value } of items) localStorage.setItem(name, value);
+          }, o.localStorage);
+        } finally {
+          await page.close().catch(() => {});
+        }
+      }
+    } finally {
+      // Disconnects the CDP client only; the browser process keeps running.
+      await browser.close().catch(() => {});
     }
+  })();
+  work.catch(() => {}); // a late rejection after timeout must not be unhandled
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => rej(new Error(`applying storageState timed out after ${budgetMs}ms`)), budgetMs);
+  });
+  try {
+    await Promise.race([work, timeout]);
   } finally {
-    // Disconnects the CDP client only; the browser process keeps running.
-    await browser.close().catch(() => {});
+    clearTimeout(timer);
   }
 }
 
@@ -141,7 +156,9 @@ export class LocalChromiumProvider implements BrowserProvider {
         if (Date.now() > deadline) throw new Error(`Chromium not ready on port ${port} within timeout`);
         await sleep(100);
       }
-      if (opts.storageState) await applyStorageState(cdpEndpoint, opts.storageState);
+      if (opts.storageState) {
+        await applyStorageState(cdpEndpoint, opts.storageState, Math.max(1000, deadline - Date.now()));
+      }
     } catch (e) {
       await release();
       throw e;
