@@ -61,8 +61,20 @@ type Event =
   | { type: "approval.requested"; runId: string; index: number }
   | { type: "log"; runId: string; level: string; message: string };
 
-const HTTP = process.env.NEXT_PUBLIC_AGENT_HTTP ?? "http://localhost:4000";
+// With NEXT_PUBLIC_AUTH_ENABLED=true the browser only talks to the same-origin proxy and gets a
+// single-use ticket for the WebSocket; otherwise it talks to the agent directly (local dev).
+const AUTH = process.env.NEXT_PUBLIC_AUTH_ENABLED === "true";
+const HTTP = AUTH ? "/api/agent" : (process.env.NEXT_PUBLIC_AGENT_HTTP ?? "http://localhost:4000");
 const WS = process.env.NEXT_PUBLIC_AGENT_WS ?? "ws://localhost:4000/ws";
+
+async function wsUrl(): Promise<string> {
+  if (!AUTH) return WS;
+  const res = await fetch(`${HTTP}/ws-ticket`);
+  if (res.status === 401 && typeof window !== "undefined") window.location.href = "/api/auth/signin";
+  if (!res.ok) throw new Error(`ws-ticket failed: ${res.status}`);
+  const { ticket } = (await res.json()) as { ticket: string };
+  return `${WS}?ticket=${encodeURIComponent(ticket)}`;
+}
 
 export function useWorkbench() {
   const [run, setRun] = useState<Run | null>(null);
@@ -77,8 +89,16 @@ export function useWorkbench() {
   useEffect(() => {
     let alive = true;
     let retry = 0;
-    const connect = () => {
-      const ws = new WebSocket(WS);
+    const connect = async () => {
+      let url: string;
+      try {
+        url = await wsUrl();
+      } catch {
+        if (alive) setTimeout(connect, Math.min(8000, 500 * 2 ** retry++));
+        return;
+      }
+      if (!alive) return;
+      const ws = new WebSocket(url);
       socket.current = ws;
       ws.onopen = () => {
         retry = 0;
@@ -142,7 +162,7 @@ export function useWorkbench() {
         }
       };
     };
-    connect();
+    void connect();
     return () => {
       alive = false;
       socket.current?.close();
