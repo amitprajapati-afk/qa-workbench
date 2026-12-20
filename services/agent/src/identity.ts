@@ -65,7 +65,7 @@ export class WsTickets {
   }
 }
 
-const DEV_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"];
+export const DEV_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"];
 
 /**
  * CORS headers. Auth on: the browser only talks to the Next.js proxy (server-to-server), so no

@@ -8,7 +8,8 @@ import { ApprovalGate } from "./approvals.js";
 import { Screencast } from "./screencast.js";
 import { CostLedger, CapExceededError, capReachedMessage } from "./cost.js";
 import { envNumber } from "./env.js";
-import { WsTickets, corsHeaders, listenHost, loadIdentityConfig, resolveUser } from "./identity.js";
+import { checkHttp, checkUpgrade, parseJsonBody } from "./requestGuard.js";
+import { DEV_ORIGINS, WsTickets, corsHeaders, listenHost, loadIdentityConfig, resolveUser } from "./identity.js";
 import { cleanupRuns } from "./retention.js";
 import { collectSecrets } from "./redact.js";
 import { listRunsRedacted, persistRun, safeEvent } from "./sinks.js";
@@ -212,7 +213,21 @@ async function shutdown() {
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 
+const guardOpts = { authEnabled: identity.authEnabled, port: PORT, devOrigins: DEV_ORIGINS };
+
 const server = http.createServer(async (req, res) => {
+  try {
+    await handle(req, res);
+  } catch (err) {
+    console.error("request failed", err instanceof Error ? err.message : err);
+    if (!res.headersSent) json(res, 500, { error: "internal error" });
+    else res.end();
+  }
+});
+
+async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
+  const rejected = checkHttp({ method: req.method, headers: req.headers, ...guardOpts });
+  if (rejected) return json(res, rejected.status, { error: rejected.error });
   for (const [k, v] of Object.entries(corsHeaders(req.headers.origin, identity))) res.setHeader(k, v);
   if (req.method === "OPTIONS") return res.writeHead(204).end();
 
@@ -222,7 +237,9 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && req.url === "/runs") {
     let body = "";
     for await (const chunk of req) body += chunk;
-    const parsed = JSON.parse(body || "{}") as Partial<RunRequest>;
+    const pb = parseJsonBody(body);
+    if (!pb.ok) return json(res, 400, { error: "invalid JSON" });
+    const parsed = pb.value as Partial<RunRequest>;
     if (!parsed.prompt?.trim()) return json(res, 400, { error: "prompt is required" });
     try {
       const run = await startRun({
@@ -266,7 +283,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true });
 
   json(res, 404, { error: "not found" });
-});
+}
 
 function json(res: http.ServerResponse, code: number, body: unknown) {
   res.writeHead(code, { "content-type": "application/json" });
@@ -278,6 +295,8 @@ const wss = new WebSocketServer({
   path: "/ws",
   // With auth on, the upgrade must carry a single-use ticket issued to an authenticated user.
   verifyClient: ({ req }, done) => {
+    const bad = checkUpgrade({ headers: req.headers, ...guardOpts });
+    if (bad) return done(false, bad.status, bad.error);
     if (!identity.authEnabled) return done(true);
     const ticket = new URL(req.url ?? "", "http://x").searchParams.get("ticket");
     done(!!ticket && tickets.consume(ticket) !== null, 401, "unauthorized");

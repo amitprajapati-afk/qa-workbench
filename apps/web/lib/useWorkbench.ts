@@ -180,7 +180,11 @@ export function useWorkbench() {
 
   const stop = useCallback(async () => {
     if (!run) return;
-    await fetch(`${HTTP}/runs/${run.id}/stop`, { method: "POST" });
+    await fetch(`${HTTP}/runs/${run.id}/stop`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
   }, [run]);
 
   const busy =
