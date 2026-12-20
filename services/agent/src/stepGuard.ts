@@ -6,6 +6,8 @@ export interface GuardGate {
   request(runId: string, index: number): Promise<Decision>;
   /** Identity of whoever made the decision, if known. */
   decidedBy?(runId: string, index: number): string | undefined;
+  /** Why the request ended with no human decision (timeout / run cancelled). */
+  endReason?(runId: string, index: number): "timeout" | "cancelled" | undefined;
 }
 
 /** Per-run guard state (not persisted). `halted` latches after any refusal/rejection. */
@@ -68,8 +70,14 @@ export async function guardRunningStep(o: {
     const decision = await gate.request(run.id, step.index);
     setRun("running"); // never leave the run stuck awaiting_approval
     // Read on BOTH outcomes: the gate forgets the decider as soon as it is read.
-    const by = gate.decidedBy?.(run.id, step.index) ?? "a reviewer";
-    if (decision === "rejected") return fail(`rejected by ${by}`);
+    const decider = gate.decidedBy?.(run.id, step.index);
+    const reason = gate.endReason?.(run.id, step.index);
+    const by = decider ?? "a reviewer";
+    if (decision === "rejected") {
+      if (!decider && reason === "timeout") return fail("approval timed out");
+      if (!decider && reason === "cancelled") return fail("approval cancelled");
+      return fail(`rejected by ${by}`);
+    }
     step.note = `${APPROVED_PREFIX}${by}`;
   }
 

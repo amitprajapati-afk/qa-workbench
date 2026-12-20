@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { buildToolPolicy, toolAllowed, PLAYWRIGHT_ALLOWED_TOOLS, MASKED_OUTPUT } from "./toolPolicy.js";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { buildToolPolicy, toolAllowed, PLAYWRIGHT_ALLOWED_TOOLS, PLAYWRIGHT_DISALLOWED_TOOLS, PLAYWRIGHT_ALL_TOOL_NAMES, MASKED_OUTPUT } from "./toolPolicy.js";
 import { newGuardState } from "./stepGuard.js";
 import type { Step } from "./types.js";
 
@@ -133,5 +136,24 @@ describe("hooks fail closed", () => {
       { signal: new AbortController().signal },
     );
     expect(out.hookSpecificOutput.updatedToolOutput).toEqual(MASKED_OUTPUT);
+  });
+});
+
+describe("disallowedTools", () => {
+  const o = buildToolPolicy(() => ({ envKind: "test", readOnly: false, halted: false, cleared: new Set<number>(), steps: [] }));
+  it("hides every non-allowed playwright tool and never an allowed one", () => {
+    expect(o.disallowedTools).toContain("mcp__playwright__browser_evaluate");
+    expect(o.disallowedTools).toContain("mcp__playwright__browser_file_upload");
+    for (const t of PLAYWRIGHT_ALLOWED_TOOLS) expect(o.disallowedTools).not.toContain(t);
+    expect(o.disallowedTools.length).toBe(PLAYWRIGHT_ALL_TOOL_NAMES.length - PLAYWRIGHT_ALLOWED_TOOLS.length);
+    expect(PLAYWRIGHT_DISALLOWED_TOOLS.every((t) => !toolAllowed(t))).toBe(true);
+  });
+  it("covers every tool defined by the installed @playwright/mcp (drift check)", () => {
+    const pkg = createRequire(import.meta.url).resolve("@playwright/mcp/package.json");
+    const core = path.join(path.dirname(pkg), "node_modules", "playwright-core", "lib", "coreBundle.js");
+    const defined = [...readFileSync(core, "utf8").matchAll(/name: "(browser_[a-z_]+)"/g)].map((m) => m[1]);
+    expect(defined.length).toBeGreaterThan(50);
+    expect(defined.filter((n) => !PLAYWRIGHT_ALL_TOOL_NAMES.includes(n))).toEqual([]);
+    expect(path.basename(core)).toBe("coreBundle.js");
   });
 });

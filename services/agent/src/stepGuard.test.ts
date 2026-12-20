@@ -183,6 +183,18 @@ describe("rejection identity", () => {
   });
 });
 
+describe("rejection without a decider", () => {
+  const run = async (reason?: "timeout" | "cancelled") => {
+    const { run, step, emit } = setup({}, { mutating: true });
+    const gate: GuardGate = { request: async () => "rejected", endReason: () => reason };
+    await guardRunningStep({ run, step, gate, emit, state: newGuardState() });
+    return step.note;
+  };
+  it("timeout → approval timed out", async () => expect(await run("timeout")).toBe("approval timed out"));
+  it("cancel → approval cancelled", async () => expect(await run("cancelled")).toBe("approval cancelled"));
+  it("unknown → rejected by a reviewer", async () => expect(await run()).toBe("rejected by a reviewer"));
+});
+
 describe("approval identity (approve path)", () => {
   it("reads decidedBy on approve and records it in the step note", async () => {
     const { run, step, emit } = setup({}, { mutating: true });

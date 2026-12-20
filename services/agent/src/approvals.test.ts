@@ -89,7 +89,29 @@ describe("approvalTimeoutFor", () => {
     expect(approvalTimeoutFor(600_000)).toBe(540_000);
     expect(approvalTimeoutFor(3_600_000)).toBe(900_000);
     expect(approvalTimeoutFor(60_000)).toBe(30_000);
-    expect(approvalTimeoutFor(1)).toBe(30_000);
+  });
+  it("is strictly below the run timeout even for tiny values (min 1 ms)", () => {
+    for (const t of [1, 2, 1000, 10_000, 30_000, 30_001, 59_999, 60_000, 90_000])
+      expect(approvalTimeoutFor(t)).toBeLessThan(Math.max(t, 2));
+    expect(approvalTimeoutFor(1)).toBe(1);
+    expect(approvalTimeoutFor(10_000)).toBe(9_999);
+    expect(approvalTimeoutFor(60_000)).toBe(30_000);
+  });
+  it("gate records why a request ended without a decision", async () => {
+    vi.useFakeTimers();
+    const g = new ApprovalGate(1000);
+    const p = g.request("r1", 1);
+    vi.advanceTimersByTime(1000);
+    await p;
+    expect(g.endReason("r1", 1)).toBe("timeout");
+    const q = g.request("r1", 2);
+    g.cancelRun("r1");
+    await q;
+    expect(g.endReason("r1", 2)).toBe("cancelled");
+    const d = g.request("r1", 3);
+    g.resolve("r1", 3, "rejected", "a@example.com");
+    await d;
+    expect(g.endReason("r1", 3)).toBeUndefined();
   });
   it("is strictly below the run timeout whenever the run timeout is > 90 s", () => {
     for (const t of [91_000, 120_000, 600_000, 5_000_000]) expect(approvalTimeoutFor(t)).toBeLessThan(t);

@@ -23,6 +23,23 @@ export function minimalMcpEnv(env: Record<string, string | undefined>): Record<s
   return out;
 }
 
+/** Optional pass-through vars the Claude CLI may need (proxy / TLS / alternate auth endpoint). */
+const CLI_ENV_KEYS = [
+  "PATH", "HOME", "TMPDIR", "LANG", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
+  "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+  "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+];
+
+/** The Claude Code subprocess gets only what it needs: never AGENT_SHARED_SECRET, OAuth secrets, etc. */
+export function minimalCliEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of CLI_ENV_KEYS) {
+    const v = env[k];
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
 /**
  * Everything about the SDK session except the prompt/system prompt/tool policy, as a pure function
  * so a unit test can assert the lockdown. Isolation: no user/project/local settings (so no plugins,
@@ -40,10 +57,11 @@ export function buildSessionOptions(o: {
 }): Pick<
   Options,
   | "settingSources" | "strictMcpConfig" | "plugins" | "skills" | "agents" | "permissionMode"
-  | "model" | "maxTurns" | "abortController" | "mcpServers"
+  | "model" | "maxTurns" | "abortController" | "mcpServers" | "env"
 > {
   return {
     settingSources: [],
+    env: minimalCliEnv(o.env),
     strictMcpConfig: true,
     plugins: [],
     skills: [],

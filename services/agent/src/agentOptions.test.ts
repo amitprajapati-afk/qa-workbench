@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { existsSync } from "node:fs";
-import { DEFAULT_AGENT_MODEL, agentModel, buildSessionOptions, minimalMcpEnv, playwrightMcpCli } from "./agentOptions.js";
+import { DEFAULT_AGENT_MODEL, agentModel, buildSessionOptions, minimalCliEnv, minimalMcpEnv, playwrightMcpCli } from "./agentOptions.js";
 import { logInit } from "./agent.js";
 
 const SECRET_ENV = {
@@ -61,5 +61,20 @@ describe("logInit", () => {
     expect(lines[0]).toContain('"plugins":["p"]');
     expect(lines[0]).not.toContain("/secret/path");
     expect(() => logInit("r1", undefined, () => {})).not.toThrow();
+  });
+});
+
+describe("Claude CLI subprocess env", () => {
+  it("keeps the API key and basics, drops the workbench's own secrets", () => {
+    const e = (opts().env ?? {}) as Record<string, string>;
+    expect(e.ANTHROPIC_API_KEY).toBe("sk-ant-secret");
+    expect(e.PATH).toBe("/usr/bin");
+    expect(e.HOME).toBe("/home/x");
+    for (const k of ["AGENT_SHARED_SECRET", "GOOGLE_CLIENT_SECRET", "NEXTAUTH_SECRET", "SHOP_PASS_VAR"]) expect(e).not.toHaveProperty(k);
+    expect(JSON.stringify(e)).not.toMatch(/shh|hunter2/);
+  });
+  it("passes proxy/CA/base-url vars when present", () => {
+    const e = minimalCliEnv({ HTTPS_PROXY: "p", NODE_EXTRA_CA_CERTS: "c", ANTHROPIC_BASE_URL: "u", TMPDIR: "/t", LANG: "C", X: "1" });
+    expect(e).toEqual({ HTTPS_PROXY: "p", NODE_EXTRA_CA_CERTS: "c", ANTHROPIC_BASE_URL: "u", TMPDIR: "/t", LANG: "C" });
   });
 });
