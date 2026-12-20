@@ -5,6 +5,8 @@ import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import { runAgent } from "./agent.js";
 import { Screencast } from "./screencast.js";
+import { CostLedger, CapExceededError } from "./cost.js";
+import { envNumber } from "./env.js";
 import { RunQueue } from "./runQueue.js";
 import { RunTracker, withLeasedBrowser, withTimeout } from "./runSupport.js";
 import { LocalChromiumProvider, type BrowserLease } from "./browser/provider.js";
@@ -56,9 +58,10 @@ async function resolveRequest(
   throw new RequestError("project or url is required");
 }
 
-const queue = new RunQueue(Number(process.env.MAX_CONCURRENT_RUNS ?? 3));
+const ledger = new CostLedger(RUNS_DIR, envNumber("DAILY_COST_CAP_USD", 20, { min: 0 }));
+const queue = new RunQueue(envNumber("MAX_CONCURRENT_RUNS", 3, { min: 1 }));
 const provider = new LocalChromiumProvider();
-const RUN_TIMEOUT_MS = Number(process.env.RUN_TIMEOUT_MS ?? 600_000);
+const RUN_TIMEOUT_MS = envNumber("RUN_TIMEOUT_MS", 600_000, { min: 1 });
 const activeLeases = new Set<BrowserLease>();
 const tracker = new RunTracker();
 const CLEANUP_TIMEOUT_MS = 5000;
@@ -110,6 +113,7 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
                 (e) => void (broadcast(e), persist(run)),
                 ac.signal,
                 lease.cdpEndpoint,
+                ledger,
               ),
           );
           if (timedOut) setStatus(run, "error", "run timed out");
@@ -142,6 +146,7 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
 
 async function startRun(req: RunRequest): Promise<Run> {
   if (shuttingDown) throw new ShuttingDownError("shutting down");
+  await ledger.assertUnderCap();
   const { project, envName, env } = await resolveRequest(req);
   const run: Run = {
     id: randomUUID().slice(0, 8),
@@ -200,6 +205,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, run);
     } catch (err) {
       if (err instanceof ShuttingDownError) return json(res, 503, { error: err.message });
+      if (err instanceof CapExceededError) return json(res, 429, { error: err.message });
       if (err instanceof RequestError) return json(res, 400, { error: err.message });
       throw err;
     }

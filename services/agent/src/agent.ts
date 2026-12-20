@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { EnvConfig, Project } from "./projects.js";
 import type { Run, Step, WorkbenchEvent } from "./types.js";
+import { recordRunCost, type CostSink } from "./cost.js";
 
 type Emit = (e: WorkbenchEvent) => void;
 
@@ -43,6 +44,7 @@ export async function runAgent(
   emit: Emit,
   signal: AbortSignal,
   cdpEndpoint: string,
+  ledger: CostSink,
 ) {
   const conventions = await loadConventions(project);
 
@@ -122,6 +124,7 @@ export async function runAgent(
         }
       }
     } else if (m.type === "result") {
+      await recordRunCost(run, m, ledger, emit);
       const failed = steps.some((s) => s.status === "failed") || m.is_error;
       run.status = failed ? "failed" : "passed";
       run.endedAt = Date.now();
