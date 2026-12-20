@@ -5,7 +5,7 @@ import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import { runAgent } from "./agent.js";
 import { Screencast } from "./screencast.js";
-import { CostLedger, CapExceededError } from "./cost.js";
+import { CostLedger, CapExceededError, capReachedMessage } from "./cost.js";
 import { envNumber } from "./env.js";
 import { RunQueue } from "./runQueue.js";
 import { RunTracker, withLeasedBrowser, withTimeout } from "./runSupport.js";
@@ -90,6 +90,12 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
           ac.abort();
         }, RUN_TIMEOUT_MS);
         try {
+          // Re-check the cap: runs queued before it was crossed must not start after.
+          const capMsg = await capReachedMessage(ledger);
+          if (capMsg) {
+            setStatus(run, "error", capMsg);
+            return;
+          }
           setStatus(run, "planning");
           await withLeasedBrowser(
             {

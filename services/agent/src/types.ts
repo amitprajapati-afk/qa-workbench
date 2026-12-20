@@ -49,6 +49,8 @@ export interface Run {
   status: RunStatus;
   steps: Step[];
   costUsd?: number;
+  /** true when costUsd is an estimate from token usage (run ended without an SDK result). */
+  costEstimated?: boolean;
   createdAt: number;
   endedAt?: number;
   error?: string;

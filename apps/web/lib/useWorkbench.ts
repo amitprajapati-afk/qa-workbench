@@ -37,6 +37,7 @@ export interface Run {
   status: RunStatus;
   steps: Step[];
   costUsd?: number;
+  costEstimated?: boolean;
   createdAt: number;
   endedAt?: number;
   error?: string;

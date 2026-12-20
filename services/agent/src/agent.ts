@@ -2,9 +2,10 @@ import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { envNumber } from "./env.js";
 import type { EnvConfig, Project } from "./projects.js";
 import type { Run, Step, WorkbenchEvent } from "./types.js";
-import { recordRunCost, type CostSink } from "./cost.js";
+import { RunCostTracker, type CostSink } from "./cost.js";
 
 type Emit = (e: WorkbenchEvent) => void;
 
@@ -113,9 +114,20 @@ export async function runAgent(
     },
   });
 
+  const costs = new RunCostTracker(
+    run,
+    {
+      inputPerMTok: envNumber("COST_INPUT_PER_MTOK", 3, { min: 0 }),
+      outputPerMTok: envNumber("COST_OUTPUT_PER_MTOK", 15, { min: 0 }),
+    },
+    ledger,
+    emit,
+  );
+  try {
   for await (const msg of stream) {
     const m = msg as any;
     if (m.type === "assistant") {
+      costs.addUsage(m.message?.usage);
       for (const block of m.message?.content ?? []) {
         if (block.type === "text" && block.text?.trim()) {
           emit({ type: "agent.text", runId: run.id, text: block.text });
@@ -124,12 +136,15 @@ export async function runAgent(
         }
       }
     } else if (m.type === "result") {
-      await recordRunCost(run, m, ledger, emit);
+      await costs.onResult(m);
       const failed = steps.some((s) => s.status === "failed") || m.is_error;
       run.status = failed ? "failed" : "passed";
       run.endedAt = Date.now();
       emit({ type: "run.status", runId: run.id, status: run.status });
     }
+  }
+  } finally {
+    await costs.finish();
   }
 }
 

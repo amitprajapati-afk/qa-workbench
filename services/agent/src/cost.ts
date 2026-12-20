@@ -85,3 +85,86 @@ export async function recordRunCost(
     console.error(`cost ledger write failed for run ${run.id}:`, err);
   }
 }
+
+/**
+ * Returns the cap message if the daily cap is reached, else undefined. Used both at submit
+ * time and again when a queued run dequeues. Non-cap errors propagate.
+ */
+export async function capReachedMessage(ledger: { assertUnderCap(): Promise<void> }): Promise<string | undefined> {
+  try {
+    await ledger.assertUnderCap();
+    return undefined;
+  } catch (err) {
+    if (err instanceof CapExceededError) return err.message;
+    throw err;
+  }
+}
+
+export interface UsageTally {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheCreate: number;
+}
+
+export interface CostRates {
+  inputPerMTok: number;
+  outputPerMTok: number;
+}
+
+/**
+ * APPROXIMATE placeholder rates (USD per million tokens), used only when a run ends without an
+ * SDK `result` message (abort/timeout). Cache reads are priced at 10% of the input rate and
+ * cache creation at 125%. Override via COST_INPUT_PER_MTOK / COST_OUTPUT_PER_MTOK.
+ */
+export function estimateCostUsd(t: UsageTally, r: CostRates): number {
+  return (
+    (t.input * r.inputPerMTok +
+      t.output * r.outputPerMTok +
+      t.cacheRead * r.inputPerMTok * 0.1 +
+      t.cacheCreate * r.inputPerMTok * 1.25) /
+    1_000_000
+  );
+}
+
+const tokens = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+/**
+ * Tracks one run's cost so exactly one record reaches the ledger: the SDK-reported total when a
+ * `result` message arrives, otherwise an estimate from accumulated assistant-message usage.
+ */
+export class RunCostTracker {
+  private tally: UsageTally = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
+  private done = false;
+
+  constructor(
+    private readonly run: Run,
+    private readonly rates: CostRates,
+    private readonly ledger: CostSink,
+    private readonly emit: (e: WorkbenchEvent) => void,
+  ) {}
+
+  addUsage(usage: unknown): void {
+    const u = (usage ?? {}) as Record<string, unknown>;
+    this.tally.input += tokens(u.input_tokens);
+    this.tally.output += tokens(u.output_tokens);
+    this.tally.cacheRead += tokens(u.cache_read_input_tokens);
+    this.tally.cacheCreate += tokens(u.cache_creation_input_tokens);
+  }
+
+  async onResult(msg: { type?: string; total_cost_usd?: unknown }): Promise<void> {
+    if (this.done) return;
+    await recordRunCost(this.run, msg, this.ledger, this.emit);
+    if (this.run.costUsd !== undefined) this.done = true;
+  }
+
+  /** Call from a `finally`. Records an estimate only if no SDK cost was recorded. Zero usage records nothing. */
+  async finish(): Promise<void> {
+    if (this.done) return;
+    this.done = true;
+    const est = estimateCostUsd(this.tally, this.rates);
+    if (!(est > 0)) return;
+    this.run.costEstimated = true;
+    await recordRunCost(this.run, { total_cost_usd: est }, this.ledger, this.emit);
+  }
+}

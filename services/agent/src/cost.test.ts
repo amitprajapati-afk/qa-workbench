@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, readdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CostLedger, CapExceededError, recordRunCost } from "./cost.js";
+import { CostLedger, CapExceededError, recordRunCost, capReachedMessage, estimateCostUsd, RunCostTracker } from "./cost.js";
 import type { Run, WorkbenchEvent } from "./types.js";
 
 let dir: string;
@@ -80,5 +80,72 @@ describe("recordRunCost", () => {
       recordRunCost(run, { total_cost_usd: 1 }, { add: async () => { throw new Error("disk"); } }, () => {}),
     ).resolves.toBeUndefined();
     expect(run.costUsd).toBe(1);
+  });
+});
+
+describe("capReachedMessage", () => {
+  it("undefined under cap, message at cap, rethrows other errors", async () => {
+    const l = new CostLedger(dir, 1);
+    expect(await capReachedMessage(l)).toBeUndefined();
+    await l.add(1);
+    expect(await capReachedMessage(l)).toBe("daily cost cap of $1 reached");
+    await expect(capReachedMessage({ assertUnderCap: async () => { throw new Error("io"); } })).rejects.toThrow("io");
+  });
+});
+
+describe("RunCostTracker", () => {
+  const rates = { inputPerMTok: 3, outputPerMTok: 15 };
+  const setup = () => {
+    const run = { id: "r1" } as Run;
+    const events: WorkbenchEvent[] = [];
+    const added: number[] = [];
+    const t = new RunCostTracker(run, rates, { add: async (n) => void added.push(n) }, (e) => events.push(e));
+    return { run, events, added, t };
+  };
+  it("estimate: sums input/output and prices cache at 10% / 125%", () => {
+    expect(estimateCostUsd({ input: 1_000_000, output: 1_000_000, cacheRead: 0, cacheCreate: 0 }, rates)).toBeCloseTo(18);
+    expect(estimateCostUsd({ input: 0, output: 0, cacheRead: 1_000_000, cacheCreate: 1_000_000 }, rates)).toBeCloseTo(0.3 + 3.75);
+  });
+  it("no usage -> nothing recorded", async () => {
+    const { run, events, added, t } = setup();
+    await t.finish();
+    expect(added).toEqual([]);
+    expect(events).toEqual([]);
+    expect(run.costUsd).toBeUndefined();
+  });
+  it("abort path records the summed estimate exactly once, flagged estimated", async () => {
+    const { run, events, added, t } = setup();
+    t.addUsage({ input_tokens: 500_000, output_tokens: 100_000 });
+    t.addUsage({ input_tokens: 500_000, output_tokens: 100_000, cache_read_input_tokens: 1_000_000 });
+    await t.finish();
+    await t.finish();
+    expect(added).toHaveLength(1);
+    expect(added[0]).toBeCloseTo(6.3, 5); // 1M in*3 + 0.2M out*15 + 1M cacheRead*0.3
+    expect(run.costEstimated).toBe(true);
+    expect(run.costUsd).toBeCloseTo(added[0]);
+    expect(events).toEqual([{ type: "run.cost", runId: "r1", costUsd: run.costUsd }]);
+  });
+  it("result seen records the SDK cost exactly once and no estimate", async () => {
+    const { run, added, t } = setup();
+    t.addUsage({ input_tokens: 1_000_000 });
+    await t.onResult({ type: "result", total_cost_usd: 0.5 });
+    await t.onResult({ type: "result", total_cost_usd: 0.5 });
+    await t.finish();
+    expect(added).toEqual([0.5]);
+    expect(run.costEstimated).toBeUndefined();
+  });
+  it("result without a valid cost falls back to the estimate", async () => {
+    const { added, t } = setup();
+    t.addUsage({ output_tokens: 1_000_000 });
+    await t.onResult({ type: "result" });
+    await t.finish();
+    expect(added).toEqual([15]);
+  });
+  it("NaN / negative / non-number token counts are ignored", async () => {
+    const { added, t } = setup();
+    t.addUsage({ input_tokens: NaN, output_tokens: -5, cache_read_input_tokens: "x", cache_creation_input_tokens: Infinity });
+    t.addUsage(undefined);
+    await t.finish();
+    expect(added).toEqual([]);
   });
 });
