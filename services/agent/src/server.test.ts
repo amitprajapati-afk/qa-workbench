@@ -225,6 +225,16 @@ describe("storageState wiring", () => {
     expect(provider.acquired).toEqual([]);
     expect(calls).toEqual([]);
   });
+  it.each(["", "   "])("a hand-built env with storageState %j fails closed (no acquire, no runner)", async (ss) => {
+    const { call, provider, calls } = await start({
+      resolveRequest: async () => ({ envName: "x", env: { baseURL: "https://x.test", kind: "test", readOnly: false, storageState: ss } }),
+    });
+    const run = (await (await call("POST", "/runs", { prompt: "x", url: "https://x.test" })).json()) as Run;
+    const done = await settled(call, run.id, "error");
+    expect(done.error).toMatch(/not a readable file/);
+    expect(provider.acquired).toEqual([]);
+    expect(calls).toEqual([]);
+  });
   it("envs without storageState acquire with no storageState", async () => {
     const { call, provider } = await start();
     const run = (await (await call("POST", "/runs", { prompt: "x", project: "shop", env: "prod" })).json()) as Run;

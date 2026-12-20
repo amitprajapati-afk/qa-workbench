@@ -26,7 +26,7 @@ const EnvSchema = z.object({
   baseURL: z.string().min(1),
   kind: z.enum(["test", "production"]).default("production"),
   readOnly: z.boolean().default(false),
-  storageState: z.string().optional(),
+  storageState: z.string().min(1).optional(),
   testPaymentNote: z.string().optional(),
 });
 

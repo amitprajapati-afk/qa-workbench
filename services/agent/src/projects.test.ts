@@ -59,6 +59,18 @@ describe("getProject", () => {
   });
 });
 
+describe("storageState validation", () => {
+  it("rejects an empty storageState", () => {
+    expect(() =>
+      parseProject({ name: "a", envs: { prod: { baseURL: "https://x.test", storageState: "" } } }),
+    ).toThrow(/storageState/);
+  });
+  it("a project file with an empty storageState fails loading, naming the file", async () => {
+    await writeFile(join(dir, "a.json"), JSON.stringify({ name: "a", envs: { prod: { baseURL: "https://x.test", storageState: "" } } }));
+    await expect(getProject(dir, "a")).rejects.toThrow(/a\.json/);
+  });
+});
+
 describe("project loading errors", () => {
   it("loadProjects propagates non-ENOENT readdir errors", async () => {
     const f = join(dir, "afile");

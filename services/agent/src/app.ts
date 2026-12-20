@@ -41,6 +41,8 @@ export interface ServerDeps {
   /** Environment used to look up project credential values (for redaction). Defaults to process.env. */
   env?: NodeJS.ProcessEnv;
   now?: () => number;
+  /** Test seam: replaces project/env/url resolution. */
+  resolveRequest?: typeof resolveRequest;
 }
 
 class ShuttingDownError extends Error {}
@@ -202,7 +204,7 @@ export function createServer(deps: ServerDeps) {
               return;
             }
             // Fail closed: a configured session file that cannot be used must never mean "run unauthenticated".
-            const storageState = envCfg.storageState
+            const storageState = envCfg.storageState !== undefined
               ? await resolveStorageState(projectsDir, envCfg.storageState, { project: run.project, env: run.env })
               : undefined;
             setStatus(run, "planning");
@@ -255,7 +257,7 @@ export function createServer(deps: ServerDeps) {
   async function startRun(req: RunRequest, user: string): Promise<Run> {
     if (shuttingDown) throw new ShuttingDownError("shutting down");
     await ledger.assertUnderCap();
-    const { project, envName, env: envCfg } = await resolveRequest(projectsDir, req);
+    const { project, envName, env: envCfg } = await (deps.resolveRequest ?? resolveRequest)(projectsDir, req);
     if (shuttingDown) throw new ShuttingDownError("shutting down");
     const run: Run = {
       id: randomUUID().slice(0, 8),
