@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { errorFromResponse } from "./runView";
 
 export type StepStatus =
   | "pending"
@@ -76,7 +77,14 @@ async function wsUrl(): Promise<string> {
   return `${WS}?ticket=${encodeURIComponent(ticket)}`;
 }
 
+export interface ProjectInfo {
+  name: string;
+  envs: { name: string; kind: "test" | "production"; readOnly: boolean }[];
+}
+
 export function useWorkbench() {
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [frame, setFrame] = useState<string | null>(null);
   const [log, setLog] = useState<LogLine[]>([]);
@@ -88,6 +96,13 @@ export function useWorkbench() {
 
   useEffect(() => {
     let alive = true;
+    fetch(`${HTTP}/projects`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(await errorFromResponse(res));
+        const body = (await res.json()) as { projects: ProjectInfo[] };
+        if (alive) setProjects(body.projects);
+      })
+      .catch((e) => alive && setProjectsError(e instanceof Error ? e.message : String(e)));
     let retry = 0;
     const connect = async () => {
       let url: string;
@@ -169,14 +184,30 @@ export function useWorkbench() {
     };
   }, []);
 
-  const start = useCallback(async (prompt: string, project: string, env: string) => {
+  /** `body` comes from buildRunBody: {prompt, project, env} or {prompt, url}. */
+  const start = useCallback(async (body: Record<string, string>) => {
     const res = await fetch(`${HTTP}/runs`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt, project, env }),
+      body: JSON.stringify(body),
     });
-    if (!res.ok) throw new Error((await res.json()).error ?? res.statusText);
+    if (!res.ok) throw new Error(await errorFromResponse(res));
   }, []);
+
+  const decide = useCallback(
+    async (index: number, action: "approve" | "reject") => {
+      if (!run) return;
+      const res = await fetch(`${HTTP}/runs/${run.id}/steps/${index}/${action}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      if (!res.ok) throw new Error(await errorFromResponse(res));
+    },
+    [run],
+  );
+  const approve = useCallback((index: number) => decide(index, "approve"), [decide]);
+  const reject = useCallback((index: number) => decide(index, "reject"), [decide]);
 
   const stop = useCallback(async () => {
     if (!run) return;
@@ -189,7 +220,10 @@ export function useWorkbench() {
 
   const busy =
     !!run && !["passed", "failed", "error"].includes(run.status);
-  return { run, frame, log, connected, queuePosition, costUsd, pendingApproval, busy, start, stop };
+  return {
+    run, frame, log, connected, queuePosition, costUsd, pendingApproval, busy,
+    projects, projectsError, start, stop, approve, reject,
+  };
 }
 
 function compact(v: unknown) {

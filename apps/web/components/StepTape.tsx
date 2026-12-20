@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import type { Run, Step } from "@/lib/useWorkbench";
 
 const dot: Record<Step["status"], string> = {
@@ -15,7 +16,26 @@ const dot: Record<Step["status"], string> = {
  * The step tape: a light strip of ruled paper, like a chart recorder,
  * on which each planned step is printed and marked as it runs.
  */
-export function StepTape({ run }: { run: Run | null }) {
+export function StepTape({
+  run,
+  pendingApproval = null,
+  onApprove,
+  onReject,
+}: {
+  run: Run | null;
+  pendingApproval?: number | null;
+  onApprove?: (index: number) => Promise<void>;
+  onReject?: (index: number) => Promise<void>;
+}) {
+  const [decideError, setDecideError] = useState<string | null>(null);
+  const decide = async (fn: ((i: number) => Promise<void>) | undefined, index: number) => {
+    setDecideError(null);
+    try {
+      await fn?.(index);
+    } catch (e) {
+      setDecideError(e instanceof Error ? e.message : String(e));
+    }
+  };
   return (
     <div className="tape flex h-full flex-col overflow-hidden rounded-lg text-ink">
       <header className="flex items-baseline justify-between border-b border-ink/15 px-4 py-3">
@@ -35,6 +55,23 @@ export function StepTape({ run }: { run: Run | null }) {
             <div className="min-w-0 flex-1">
               <p className={s.status === "skipped" ? "text-ink/50 line-through" : ""}>{s.text}</p>
               {s.note && <p className="text-sm text-ink/70">{s.note}</p>}
+              {s.status === "awaiting_approval" && s.index === pendingApproval && (
+                <div className="mt-1 flex items-center gap-2">
+                  <button
+                    onClick={() => decide(onApprove, s.index)}
+                    className="rounded-md bg-amber px-3 py-0.5 text-sm font-medium text-ink hover:brightness-110"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    onClick={() => decide(onReject, s.index)}
+                    className="rounded-md border border-fail px-3 py-0.5 text-sm text-fail hover:bg-fail/10"
+                  >
+                    Reject
+                  </button>
+                  {decideError && <span className="text-sm text-fail">{decideError}</span>}
+                </div>
+              )}
               {s.locator && (
                 <p className="truncate font-mono text-xs text-ink/60" title={s.locator}>
                   {s.locator}
