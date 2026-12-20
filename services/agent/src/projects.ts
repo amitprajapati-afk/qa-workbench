@@ -20,7 +20,7 @@ export interface Project {
   credentials: Record<string, string>;
 }
 
-const NAME_RE = /^[a-z0-9][a-z0-9_-]*$/i;
+export const NAME_RE = /^[a-z0-9][a-z0-9_-]*$/i;
 
 const EnvSchema = z.object({
   baseURL: z.string().min(1),

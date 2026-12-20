@@ -9,6 +9,7 @@ import { RunCostTracker, type CostSink } from "./cost.js";
 import type { ApprovalGate } from "./approvals.js";
 import { canSetPlan, guardReportStep, newGuardState } from "./stepGuard.js";
 import { buildToolPolicy } from "./toolPolicy.js";
+import { makeFillSecret } from "./fillSecret.js";
 
 type Emit = (e: WorkbenchEvent) => void;
 
@@ -55,6 +56,9 @@ Workflow — follow exactly:
    Browser tools are DENIED until a step is reported "running": call report_step with status
    "running" BEFORE touching the browser, for every step, one step at a time.
    A step that is refused or rejected is a failure: report it and STOP.
+   Never ask for, type or guess credentials. To enter a password or other secret, call
+   fill_secret with the field label and the secret NAME (never a value); the value is filled
+   by the server and you will never see it. Use the same step-running rule as for browser tools.
 6. If a step fails, report it, then STOP. Do not improvise recovery — a human reviews it.
 7. When all steps pass, finish with a short summary of what was verified.
 
@@ -79,6 +83,13 @@ export async function runAgent(
 
   // In-process MCP server: gives the model a structured channel to report
   // progress, so the UI never has to parse prose.
+  const fillSecret = makeFillSecret({
+    project,
+    getSteps: () => steps,
+    getCtx: () => ({ envKind: run.envKind, readOnly: run.readOnly, ...guardState }),
+    cdpEndpoint,
+    env: process.env,
+  });
   const reporter = createSdkMcpServer({
     name: "workbench",
     version: "0.1.0",
@@ -119,6 +130,12 @@ export async function runAgent(
           const g = await guardReportStep({ run, step, status, note, locator, gate, emit, state: guardState });
           return { content: [{ type: "text" as const, text: g.message }], ...(g.proceed ? {} : { isError: true }) };
         },
+      ),
+      tool(
+        "fill_secret",
+        "Fill a login/secret field on the current page with a stored secret, referenced by NAME. The value is never shown to you.",
+        { label: z.string().min(1), secretName: z.string().min(1) },
+        async (args) => fillSecret(args),
       ),
     ],
   });

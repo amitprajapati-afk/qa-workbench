@@ -8,6 +8,8 @@ import { ApprovalGate } from "./approvals.js";
 import { Screencast } from "./screencast.js";
 import { CostLedger, CapExceededError, capReachedMessage } from "./cost.js";
 import { envNumber } from "./env.js";
+import { cleanupRuns } from "./retention.js";
+import { collectSecrets, redactDeep, sanitizeRunForPersist } from "./redact.js";
 import { RunQueue } from "./runQueue.js";
 import { RunTracker, withLeasedBrowser, withTimeout } from "./runSupport.js";
 import { LocalChromiumProvider, type BrowserLease } from "./browser/provider.js";
@@ -23,14 +25,23 @@ const runs = new Map<string, Run>();
 const aborts = new Map<string, AbortController>();
 const gate = new ApprovalGate();
 
+/** Secret values per live run (collected once per run); every outbound event and persisted run is redacted with them. */
+const runSecrets = new Map<string, string[]>();
+const secretsFor = (id: string) => runSecrets.get(id) ?? [];
+
 function broadcast(e: WorkbenchEvent) {
-  const payload = JSON.stringify(e);
+  const id = e.type === "run.created" ? e.run.id : e.runId;
+  const secrets = secretsFor(id);
+  // Frames are JPEG data, not text a secret can leak through: skip the deep copy on the hot path.
+  const safe = e.type === "frame" || secrets.length === 0 ? e : redactDeep(e, secrets);
+  const payload = JSON.stringify(safe);
   for (const ws of clients) if (ws.readyState === WebSocket.OPEN) ws.send(payload);
 }
 
 async function persist(run: Run) {
   await mkdir(RUNS_DIR, { recursive: true });
-  await writeFile(path.join(RUNS_DIR, `${run.id}.json`), JSON.stringify(run, null, 2));
+  const safe = sanitizeRunForPersist(run, secretsFor(run.id));
+  await writeFile(path.join(RUNS_DIR, `${run.id}.json`), JSON.stringify(safe, null, 2));
 }
 
 class RequestError extends Error {}
@@ -151,6 +162,7 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
     }
   } finally {
     await persist(run).catch(() => {});
+    runSecrets.delete(run.id);
     aborts.delete(run.id);
   }
 }
@@ -173,6 +185,7 @@ async function startRun(req: RunRequest): Promise<Run> {
     createdAt: Date.now(),
   };
   runs.set(run.id, run);
+  runSecrets.set(run.id, collectSecrets(project, process.env));
   broadcast({ type: "run.created", run });
 
   const ac = new AbortController();
@@ -239,7 +252,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && req.url === "/runs") {
-    return json(res, 200, [...runs.values()].sort((a, b) => b.createdAt - a.createdAt));
+    return json(
+      res,
+      200,
+      [...runs.values()].sort((a, b) => b.createdAt - a.createdAt).map((r) => redactDeep(r, secretsFor(r.id))),
+    );
   }
 
   if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true });
@@ -257,5 +274,10 @@ wss.on("connection", (ws) => {
   clients.add(ws);
   ws.on("close", () => clients.delete(ws));
 });
+
+const RUN_RETENTION_DAYS = envNumber("RUN_RETENTION_DAYS", 30, { min: 1 });
+void cleanupRuns(RUNS_DIR, RUN_RETENTION_DAYS)
+  .then((n) => n > 0 && console.log(`retention: deleted ${n} run file(s) older than ${RUN_RETENTION_DAYS} days`))
+  .catch((e) => console.error("retention cleanup failed", e));
 
 server.listen(PORT, () => console.log(`agent service on :${PORT}`));

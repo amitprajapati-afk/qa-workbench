@@ -10,3 +10,4 @@ projects/*.json
 !projects/.gitkeep
 exports/
 *.tsbuildinfo
+projects/.auth/

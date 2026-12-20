@@ -161,3 +161,14 @@ describe("halting latch and report guard", () => {
     expect(canSetPlan([{ index: 1, text: "x", status: "pending" }])).toBe(false);
   });
 });
+
+describe("browserActionAllowed", () => {
+  const ctx = { envKind: "production" as const, readOnly: false, halted: false, cleared: new Set<number>() };
+  it("matches hookDecision's rules without a tool-name check", async () => {
+    const { browserActionAllowed } = await import("./stepGuard.js");
+    expect(browserActionAllowed([], ctx).deny).toBe(true);
+    expect(browserActionAllowed([{ index: 1, text: "a", status: "running" }], ctx).deny).toBe(false);
+    expect(browserActionAllowed([], { ...ctx, envKind: "test" }).deny).toBe(false);
+    expect(browserActionAllowed([], { ...ctx, envKind: "test", halted: true }).deny).toBe(true);
+  });
+});

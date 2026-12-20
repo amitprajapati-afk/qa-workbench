@@ -121,6 +121,14 @@ export function hookDecision(
   ctx: HookContext,
 ): { deny: boolean; reason?: string } {
   if (!toolName.startsWith("mcp__playwright__")) return { deny: false };
+  return browserActionAllowed(steps, ctx);
+}
+
+/** The shared rule for anything that drives the browser (Playwright MCP tools and fill_secret). */
+export function browserActionAllowed(
+  steps: readonly Step[],
+  ctx: HookContext,
+): { deny: boolean; reason?: string } {
   if (ctx.halted) return deny("The run was halted because a step was refused or rejected. Do not use browser tools; end the run.");
   if (steps.some((s) => s.status === "awaiting_approval")) {
     return deny(

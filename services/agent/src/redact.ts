@@ -1,0 +1,43 @@
+import type { Project } from "./projects.js";
+import type { Run } from "./types.js";
+
+const MASK = "[redacted]";
+
+/** Values of the env vars named in project.credentials; unset/empty ones are skipped. */
+export function collectSecrets(project: Project | undefined, env: NodeJS.ProcessEnv): string[] {
+  const out: string[] = [];
+  for (const varName of Object.values(project?.credentials ?? {})) {
+    const v = env[varName];
+    if (v) out.push(v);
+  }
+  return out;
+}
+
+/** Replaces every secret occurrence (longest first, literal match) with "[redacted]". */
+export function redact(text: string, secrets: string[]): string {
+  const ordered = [...new Set(secrets.filter((s) => s.length > 0))].sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const s of ordered) out = out.split(s).join(MASK);
+  return out;
+}
+
+/** Deep copy of `value` with every string passed through `redact`. Never mutates the input. */
+export function redactDeep<T>(value: T, secrets: string[]): T {
+  if (typeof value === "string") return redact(value, secrets) as T;
+  if (Array.isArray(value)) return value.map((v) => redactDeep(v, secrets)) as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) out[k] = redactDeep(v, secrets);
+    return out as T;
+  }
+  return value;
+}
+
+/** Copy of the run that is safe to write to disk: redacted, screenshots dropped when the run passed. */
+export function sanitizeRunForPersist(run: Run, secrets: string[]): Run {
+  const copy = redactDeep(run, secrets);
+  if (copy.status === "passed") {
+    for (const step of copy.steps) delete step.screenshot;
+  }
+  return copy;
+}
