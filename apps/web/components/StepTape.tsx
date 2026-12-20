@@ -5,6 +5,7 @@ import type { Run, Step } from "@/lib/useWorkbench";
 const dot: Record<Step["status"], string> = {
   pending: "bg-dim/40",
   running: "bg-amber running-dot",
+  awaiting_approval: "bg-amber",
   passed: "bg-pass",
   failed: "bg-fail",
   skipped: "bg-dim",

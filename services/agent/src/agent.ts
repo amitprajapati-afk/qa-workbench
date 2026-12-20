@@ -2,37 +2,24 @@ import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import type { EnvConfig, Project } from "./projects.js";
 import type { Run, Step, WorkbenchEvent } from "./types.js";
 
 type Emit = (e: WorkbenchEvent) => void;
 
-interface ClientConfig {
-  name: string;
-  envs: Record<string, { baseURL: string; note?: string }>;
-  repo?: string;
-  conventions?: string;
-  testIdAttribute?: string;
-}
-
-async function loadClient(client: string): Promise<ClientConfig> {
-  const file = path.resolve("clients", client, "client.json");
-  return JSON.parse(await readFile(file, "utf8"));
-}
-
-async function loadConventions(cfg: ClientConfig): Promise<string> {
-  if (!cfg.repo || !cfg.conventions) return "";
+async function loadConventions(project?: Project): Promise<string> {
+  if (!project?.repo || !project.conventions) return "";
   try {
-    return await readFile(path.join(cfg.repo, cfg.conventions), "utf8");
+    return await readFile(path.join(project.repo, project.conventions), "utf8");
   } catch {
     return "";
   }
 }
 
-function systemPrompt(cfg: ClientConfig, env: string, conventions: string) {
-  const target = cfg.envs[env];
+function systemPrompt(run: Run, project: Project | undefined, conventions: string) {
   return `You are an end-to-end QA test agent working inside an internal workbench.
-Target: client "${cfg.name}", environment "${env}", base URL ${target?.baseURL}.
-Test-id attribute used in this codebase: ${cfg.testIdAttribute ?? "data-testid"}.
+Target: project "${run.project}", environment "${run.env}", base URL ${run.url}.
+Test-id attribute used in this codebase: ${project?.testIdAttribute ?? "data-testid"}.
 
 Workflow — follow exactly:
 1. Read the tester's instruction and produce a numbered plan of concrete, atomic UI steps.
@@ -49,9 +36,14 @@ Workflow — follow exactly:
 ${conventions ? `Repo conventions (CLAUDE.md):\n${conventions}` : ""}`;
 }
 
-export async function runAgent(run: Run, emit: Emit, signal: AbortSignal) {
-  const cfg = await loadClient(run.client);
-  const conventions = await loadConventions(cfg);
+export async function runAgent(
+  run: Run,
+  project: Project | undefined,
+  _env: EnvConfig,
+  emit: Emit,
+  signal: AbortSignal,
+) {
+  const conventions = await loadConventions(project);
   const cdp = process.env.CDP_ENDPOINT ?? "http://localhost:9222";
 
   const steps: Step[] = [];
@@ -104,7 +96,7 @@ export async function runAgent(run: Run, emit: Emit, signal: AbortSignal) {
   const stream = query({
     prompt: run.prompt,
     options: {
-      systemPrompt: systemPrompt(cfg, run.env, conventions),
+      systemPrompt: systemPrompt(run, project, conventions),
       mcpServers: {
         workbench: reporter,
         playwright: {

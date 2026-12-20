@@ -2,23 +2,43 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type StepStatus = "pending" | "running" | "passed" | "failed" | "skipped";
+export type StepStatus =
+  | "pending"
+  | "running"
+  | "awaiting_approval"
+  | "passed"
+  | "failed"
+  | "skipped";
 export interface Step {
   index: number;
   text: string;
   status: StepStatus;
   note?: string;
   locator?: string;
+  mutating?: boolean;
 }
-export type RunStatus = "planning" | "running" | "passed" | "failed" | "error";
+export type RunStatus =
+  | "queued"
+  | "planning"
+  | "running"
+  | "awaiting_approval"
+  | "passed"
+  | "failed"
+  | "error";
 export interface Run {
   id: string;
-  client: string;
+  project: string;
   env: string;
+  envKind: "test" | "production";
+  readOnly: boolean;
+  url: string;
+  user: string;
   prompt: string;
   status: RunStatus;
   steps: Step[];
+  costUsd?: number;
   createdAt: number;
+  endedAt?: number;
   error?: string;
 }
 export interface LogLine {
@@ -35,6 +55,9 @@ type Event =
   | { type: "frame"; runId: string; data: string }
   | { type: "agent.text"; runId: string; text: string }
   | { type: "agent.tool"; runId: string; name: string; input: unknown }
+  | { type: "run.queued"; runId: string; position: number }
+  | { type: "run.cost"; runId: string; costUsd: number }
+  | { type: "approval.requested"; runId: string; index: number }
   | { type: "log"; runId: string; level: string; message: string };
 
 const HTTP = process.env.NEXT_PUBLIC_AGENT_HTTP ?? "http://localhost:4000";
@@ -44,6 +67,9 @@ export function useWorkbench() {
   const [run, setRun] = useState<Run | null>(null);
   const [frame, setFrame] = useState<string | null>(null);
   const [log, setLog] = useState<LogLine[]>([]);
+  const [queuePosition, setQueuePosition] = useState<number | null>(null);
+  const [costUsd, setCostUsd] = useState(0);
+  const [pendingApproval, setPendingApproval] = useState<number | null>(null);
   const [connected, setConnected] = useState(false);
   const socket = useRef<WebSocket | null>(null);
 
@@ -68,8 +94,23 @@ export function useWorkbench() {
             setRun(e.run);
             setFrame(null);
             setLog([]);
+            setQueuePosition(null);
+            setCostUsd(0);
+            setPendingApproval(null);
+            break;
+          case "run.queued":
+            setQueuePosition(e.position);
+            break;
+          case "run.cost":
+            setCostUsd(e.costUsd);
+            setRun((r) => (r && r.id === e.runId ? { ...r, costUsd: e.costUsd } : r));
+            break;
+          case "approval.requested":
+            setPendingApproval(e.index);
             break;
           case "run.status":
+            if (e.status !== "queued") setQueuePosition(null);
+            if (e.status !== "awaiting_approval") setPendingApproval(null);
             setRun((r) => (r && r.id === e.runId ? { ...r, status: e.status, error: e.error } : r));
             break;
           case "plan":
@@ -107,11 +148,11 @@ export function useWorkbench() {
     };
   }, []);
 
-  const start = useCallback(async (prompt: string, client: string, env: string) => {
+  const start = useCallback(async (prompt: string, project: string, env: string) => {
     const res = await fetch(`${HTTP}/runs`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt, client, env }),
+      body: JSON.stringify({ prompt, project, env }),
     });
     if (!res.ok) throw new Error((await res.json()).error ?? res.statusText);
   }, []);
@@ -121,8 +162,9 @@ export function useWorkbench() {
     await fetch(`${HTTP}/runs/${run.id}/stop`, { method: "POST" });
   }, [run]);
 
-  const busy = run?.status === "planning" || run?.status === "running";
-  return { run, frame, log, connected, busy, start, stop };
+  const busy =
+    !!run && !["passed", "failed", "error"].includes(run.status);
+  return { run, frame, log, connected, queuePosition, costUsd, pendingApproval, busy, start, stop };
 }
 
 function compact(v: unknown) {

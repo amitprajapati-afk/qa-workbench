@@ -1,4 +1,22 @@
-export type StepStatus = "pending" | "running" | "passed" | "failed" | "skipped";
+import type { EnvKind } from "./projects.js";
+
+export type RunStatus =
+  | "queued"
+  | "planning"
+  | "running"
+  | "awaiting_approval"
+  | "passed"
+  | "failed"
+  | "error";
+export type StepStatus =
+  | "pending"
+  | "running"
+  | "awaiting_approval"
+  | "passed"
+  | "failed"
+  | "skipped";
+
+export const isTerminal = (s: RunStatus) => ["passed", "failed", "error"].includes(s);
 
 export interface Step {
   index: number;
@@ -9,21 +27,28 @@ export interface Step {
   screenshot?: string; // base64 jpeg, captured at step end
   startedAt?: number;
   endedAt?: number;
+  mutating?: boolean;
 }
 
 export interface RunRequest {
   prompt: string;
-  client: string;
-  env: string;
+  project?: string;
+  url?: string;
+  env?: string;
 }
 
 export interface Run {
   id: string;
-  client: string;
+  project: string;
   env: string;
+  envKind: EnvKind;
+  readOnly: boolean;
+  url: string;
+  user: string;
   prompt: string;
-  status: "planning" | "running" | "passed" | "failed" | "error";
+  status: RunStatus;
   steps: Step[];
+  costUsd?: number;
   createdAt: number;
   endedAt?: number;
   error?: string;
@@ -38,4 +63,7 @@ export type WorkbenchEvent =
   | { type: "frame"; runId: string; data: string } // base64 jpeg screencast frame
   | { type: "agent.text"; runId: string; text: string }
   | { type: "agent.tool"; runId: string; name: string; input: unknown }
+  | { type: "run.queued"; runId: string; position: number }
+  | { type: "run.cost"; runId: string; costUsd: number }
+  | { type: "approval.requested"; runId: string; index: number }
   | { type: "log"; runId: string; level: "info" | "warn" | "error"; message: string };

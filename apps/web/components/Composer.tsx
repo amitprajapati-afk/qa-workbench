@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-const CLIENTS: string[] = []; // add client names here // M3: read from /clients via the agent service
+const PROJECTS: string[] = []; // Task 9: read from the agent service
 const ENVS = ["uat", "staging"];
 
 export function Composer({
@@ -11,11 +11,11 @@ export function Composer({
   onStop,
 }: {
   busy: boolean;
-  onStart: (prompt: string, client: string, env: string) => Promise<void>;
+  onStart: (prompt: string, project: string, env: string) => Promise<void>;
   onStop: () => Promise<void>;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [client, setClient] = useState(CLIENTS[0] ?? "");
+  const [project, setProject] = useState(PROJECTS[0] ?? "");
   const [env, setEnv] = useState(ENVS[0]);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,7 +23,7 @@ export function Composer({
     if (!prompt.trim() || busy) return;
     setError(null);
     try {
-      await onStart(prompt.trim(), client, env);
+      await onStart(prompt.trim(), project, env);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -43,7 +43,7 @@ export function Composer({
         className="w-full resize-none rounded-md border border-seam bg-ink px-3 py-2 text-paper placeholder:text-dim/70 disabled:opacity-60"
       />
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Select value={client} onChange={setClient} options={CLIENTS} label="Client" />
+        <Select value={project} onChange={setProject} options={PROJECTS} label="Project" />
         <Select value={env} onChange={setEnv} options={ENVS} label="Environment" />
         <span className="flex-1" />
         {error && <span className="text-sm text-fail">{error}</span>}

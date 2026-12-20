@@ -5,10 +5,12 @@ import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import { runAgent } from "./agent.js";
 import { Screencast } from "./screencast.js";
+import { getProject, type EnvConfig, type Project } from "./projects.js";
 import type { Run, RunRequest, WorkbenchEvent } from "./types.js";
 
 const PORT = Number(process.env.PORT ?? 4000);
 const CDP = process.env.CDP_ENDPOINT ?? "http://localhost:9222";
+const PROJECTS_DIR = path.resolve(process.env.PROJECTS_DIR ?? "projects");
 const RUNS_DIR = path.resolve("runs");
 
 const clients = new Set<WebSocket>();
@@ -25,11 +27,42 @@ async function persist(run: Run) {
   await writeFile(path.join(RUNS_DIR, `${run.id}.json`), JSON.stringify(run, null, 2));
 }
 
+class RequestError extends Error {}
+
+async function resolveRequest(
+  req: RunRequest,
+): Promise<{ project?: Project; envName: string; env: EnvConfig }> {
+  if (req.project) {
+    let project: Project;
+    try {
+      project = await getProject(PROJECTS_DIR, req.project);
+    } catch {
+      throw new RequestError(`unknown project "${req.project}"`);
+    }
+    const envName = req.env ?? Object.keys(project.envs)[0];
+    const env = envName ? project.envs[envName] : undefined;
+    if (!env) throw new RequestError(`unknown env "${req.env}" for project "${project.name}"`);
+    return { project, envName, env };
+  }
+  if (req.url) {
+    return {
+      envName: "adhoc",
+      env: { baseURL: req.url, kind: "production", readOnly: false },
+    };
+  }
+  throw new RequestError("project or url is required");
+}
+
 async function startRun(req: RunRequest): Promise<Run> {
+  const { project, envName, env } = await resolveRequest(req);
   const run: Run = {
     id: randomUUID().slice(0, 8),
-    client: req.client,
-    env: req.env,
+    project: project?.name ?? "(ad-hoc)",
+    env: envName,
+    envKind: env.kind,
+    readOnly: env.readOnly,
+    url: env.baseURL,
+    user: process.env.DEV_USER ?? "dev",
     prompt: req.prompt,
     status: "planning",
     steps: [],
@@ -50,7 +83,7 @@ async function startRun(req: RunRequest): Promise<Run> {
   (async () => {
     try {
       await cast.start();
-      await runAgent(run, (e) => void (broadcast(e), persist(run)), ac.signal);
+      await runAgent(run, project, env, (e) => void (broadcast(e), persist(run)), ac.signal);
     } catch (err) {
       run.status = "error";
       run.error = err instanceof Error ? err.message : String(err);
@@ -77,14 +110,18 @@ const server = http.createServer(async (req, res) => {
     for await (const chunk of req) body += chunk;
     const parsed = JSON.parse(body || "{}") as Partial<RunRequest>;
     if (!parsed.prompt?.trim()) return json(res, 400, { error: "prompt is required" });
-    const client = parsed.client || process.env.DEFAULT_CLIENT;
-    if (!client) return json(res, 400, { error: "client is required (no clients configured)" });
-    const run = await startRun({
-      prompt: parsed.prompt,
-      client,
-      env: parsed.env ?? process.env.DEFAULT_ENV ?? "uat",
-    });
-    return json(res, 201, run);
+    try {
+      const run = await startRun({
+        prompt: parsed.prompt,
+        project: parsed.project,
+        url: parsed.url,
+        env: parsed.env,
+      });
+      return json(res, 201, run);
+    } catch (err) {
+      if (err instanceof RequestError) return json(res, 400, { error: err.message });
+      throw err;
+    }
   }
 
   if (req.method === "POST" && req.url?.match(/^\/runs\/[^/]+\/stop$/)) {

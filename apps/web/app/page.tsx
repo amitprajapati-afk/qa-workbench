@@ -13,7 +13,7 @@ export default function Page() {
       <header className="flex items-baseline gap-4 px-1">
         <h1 className="text-lg font-medium">QA Workbench</h1>
         <span className="text-sm text-dim">
-          {run ? `${run.client} / ${run.env} / run ${run.id}` : "no active run"}
+          {run ? `${run.project} / ${run.env} / run ${run.id}` : "no active run"}
         </span>
         <span className="flex-1" />
         <span className={`text-sm ${connected ? "text-pass" : "text-fail"}`}>
