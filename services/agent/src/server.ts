@@ -6,6 +6,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { runAgent } from "./agent.js";
 import { Screencast } from "./screencast.js";
 import { RunQueue } from "./runQueue.js";
+import { RunTracker, withLeasedBrowser, withTimeout } from "./runSupport.js";
 import { LocalChromiumProvider, type BrowserLease } from "./browser/provider.js";
 import { getProject, type EnvConfig, type Project } from "./projects.js";
 import { isTerminal, type Run, type RunRequest, type WorkbenchEvent } from "./types.js";
@@ -29,6 +30,7 @@ async function persist(run: Run) {
 }
 
 class RequestError extends Error {}
+class ShuttingDownError extends Error {}
 
 async function resolveRequest(
   req: RunRequest,
@@ -58,6 +60,11 @@ const queue = new RunQueue(Number(process.env.MAX_CONCURRENT_RUNS ?? 3));
 const provider = new LocalChromiumProvider();
 const RUN_TIMEOUT_MS = Number(process.env.RUN_TIMEOUT_MS ?? 600_000);
 const activeLeases = new Set<BrowserLease>();
+const tracker = new RunTracker();
+const CLEANUP_TIMEOUT_MS = 5000;
+const SHUTDOWN_GRACE_MS = 8000;
+const SHUTDOWN_FORCE_MS = 12000;
+let shuttingDown = false;
 
 function setStatus(run: Run, status: Run["status"], error?: string) {
   run.status = status;
@@ -79,38 +86,40 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
           timedOut = true;
           ac.abort();
         }, RUN_TIMEOUT_MS);
-        let lease: BrowserLease | undefined;
-        let cast: Screencast | undefined;
         try {
           setStatus(run, "planning");
-          lease = await provider.acquire(run.id);
-          activeLeases.add(lease);
-          cast = new Screencast(
-            lease.cdpEndpoint,
-            (data) => broadcast({ type: "frame", runId: run.id, data }),
-            (message) => broadcast({ type: "log", runId: run.id, level: "info", message }),
-          );
-          await cast.start();
-          await runAgent(
-            run,
-            project,
-            env,
-            (e) => void (broadcast(e), persist(run)),
-            ac.signal,
-            lease.cdpEndpoint,
+          await withLeasedBrowser(
+            {
+              provider,
+              runId: run.id,
+              signal: ac.signal,
+              leases: activeLeases,
+              cleanupTimeoutMs: CLEANUP_TIMEOUT_MS,
+              makeCast: (lease) =>
+                new Screencast(
+                  lease.cdpEndpoint,
+                  (data) => broadcast({ type: "frame", runId: run.id, data }),
+                  (message) => broadcast({ type: "log", runId: run.id, level: "info", message }),
+                ),
+            },
+            (lease) =>
+              runAgent(
+                run,
+                project,
+                env,
+                (e) => void (broadcast(e), persist(run)),
+                ac.signal,
+                lease.cdpEndpoint,
+              ),
           );
           if (timedOut) setStatus(run, "error", "run timed out");
           else if (!isTerminal(run.status)) setStatus(run, "error", "run stopped");
         } catch (err) {
           if (timedOut) setStatus(run, "error", "run timed out");
+          else if (ac.signal.aborted) setStatus(run, "error", "run stopped");
           else setStatus(run, "error", err instanceof Error ? err.message : String(err));
         } finally {
           clearTimeout(timer);
-          await cast?.stop().catch(() => {});
-          if (lease) {
-            activeLeases.delete(lease);
-            await lease.release().catch(() => {});
-          }
         }
       },
       {
@@ -132,6 +141,7 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
 }
 
 async function startRun(req: RunRequest): Promise<Run> {
+  if (shuttingDown) throw new ShuttingDownError("shutting down");
   const { project, envName, env } = await resolveRequest(req);
   const run: Run = {
     id: randomUUID().slice(0, 8),
@@ -151,16 +161,19 @@ async function startRun(req: RunRequest): Promise<Run> {
 
   const ac = new AbortController();
   aborts.set(run.id, ac);
-  void executeRun(run, project, env, ac);
+  void tracker.track(executeRun(run, project, env, ac));
   return run;
 }
 
-let shuttingDown = false;
 async function shutdown() {
-  if (shuttingDown) return;
+  if (shuttingDown) process.exit(1); // second signal: leave immediately
   shuttingDown = true;
+  setTimeout(() => process.exit(1), SHUTDOWN_FORCE_MS).unref();
+  server.close();
+  wss.close();
   for (const ac of aborts.values()) ac.abort();
-  await Promise.allSettled([...activeLeases].map((l) => l.release()));
+  await tracker.settled(SHUTDOWN_GRACE_MS); // runs persist their terminal status in their own cleanup
+  await Promise.allSettled([...activeLeases].map((l) => withTimeout(l.release(), CLEANUP_TIMEOUT_MS)));
   process.exit(0);
 }
 process.on("SIGINT", () => void shutdown());
@@ -186,6 +199,7 @@ const server = http.createServer(async (req, res) => {
       });
       return json(res, 201, run);
     } catch (err) {
+      if (err instanceof ShuttingDownError) return json(res, 503, { error: err.message });
       if (err instanceof RequestError) return json(res, 400, { error: err.message });
       throw err;
     }
