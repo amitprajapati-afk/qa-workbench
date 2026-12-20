@@ -28,7 +28,8 @@ describe("reduceEvent: other runs are ignored", () => {
   ];
   it.each(events.map((e) => [e.type, e] as const))("%s from another run changes nothing", (_t, e) => {
     const before = mineState();
-    expect(apply(before, e)).toEqual(before);
+    // (a queue position is remembered per runId in seenQueue, but nothing user-visible changes)
+    expect({ ...apply(before, e), seenQueue: {} }).toEqual(before);
   });
   it("another run's status does not touch my run or clear my approval / queue state", () => {
     let s = mineState();
@@ -129,5 +130,22 @@ describe("approve/reject 404 handling", () => {
     expect(isStaleDecision404(404, "r:1", decided)).toBe(true);
     expect(isStaleDecision404(404, "r:2", decided)).toBe(false);
     expect(isStaleDecision404(500, "r:1", decided)).toBe(false);
+  });
+});
+
+describe("queue position for my run that was broadcast before adoption", () => {
+  it("is kept per unknown runId and applied when the run is adopted", () => {
+    let s = reduceEvent(initialState, { type: "run.queued", runId: MINE, position: 2 }, null);
+    s = reduceEvent(s, { type: "run.queued", runId: MINE, position: 1 }, null);
+    s = reduceEvent(s, { type: "run.queued", runId: THEIRS, position: 5 }, null);
+    expect(s.queuePosition).toBeNull();
+    s = adoptRun(s, mk(MINE, { status: "queued" }));
+    expect(s.queuePosition).toBe(1);
+  });
+  it("is not applied if the run already left the queue, and is dropped on status change", () => {
+    let s = reduceEvent(initialState, { type: "run.queued", runId: MINE, position: 2 }, null);
+    expect(adoptRun(s, mk(MINE, { status: "running" })).queuePosition).toBeNull();
+    s = reduceEvent(s, { type: "run.status", runId: MINE, status: "running" }, null);
+    expect(adoptRun(s, mk(MINE, { status: "queued" })).queuePosition).toBeNull();
   });
 });

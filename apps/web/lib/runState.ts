@@ -13,6 +13,8 @@ export interface WorkbenchState {
   pendingApproval: number | null;
   /** Non-terminal runs started by someone else (or by another tab). Read-only. */
   others: Run[];
+  /** Latest queue position seen per runId before that run was adopted (run.queued can beat the POST /runs 201). */
+  seenQueue: Record<string, number>;
 }
 
 export const initialState: WorkbenchState = {
@@ -22,6 +24,7 @@ export const initialState: WorkbenchState = {
   queuePosition: null,
   pendingApproval: null,
   others: [],
+  seenQueue: {},
 };
 
 const TERMINAL = ["passed", "failed", "error"];
@@ -29,12 +32,14 @@ export const isTerminalStatus = (s: Run["status"]) => TERMINAL.includes(s);
 
 /** Fresh state for the run this tab just started (from the POST /runs 201 body). */
 export function adoptRun(state: WorkbenchState, run: Run): WorkbenchState {
+  const { [run.id]: seen, ...seenQueue } = state.seenQueue;
   return {
     ...state,
     run,
     frame: null,
     log: [],
-    queuePosition: null,
+    seenQueue,
+    queuePosition: run.status === "queued" && seen !== undefined ? seen : null,
     pendingApproval: null,
     others: state.others.filter((o) => o.id !== run.id),
   };
@@ -71,8 +76,14 @@ export function reduceEvent(state: WorkbenchState, e: WorkbenchEvent, myRunId: s
     return { ...state, others: [...state.others, e.run] };
   }
 
+  if (e.type === "run.queued" && (e.runId !== myRunId || state.run?.id !== e.runId)) {
+    return { ...state, seenQueue: { ...state.seenQueue, [e.runId]: e.position } };
+  }
+
   if (e.runId !== myRunId) {
     if (e.type === "run.status") {
+      const { [e.runId]: _gone, ...seenQueue } = state.seenQueue;
+      state = e.status !== "queued" ? { ...state, seenQueue } : state;
       return {
         ...state,
         others: isTerminalStatus(e.status)

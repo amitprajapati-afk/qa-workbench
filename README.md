@@ -54,16 +54,16 @@ The file name must equal the `name` field (letters, digits, `_`, `-`). Everythin
 
 ## Running against production
 
-- **Approvals.** On `production` envs the plan marks data-changing steps (checkout, delete, submitting forms, account changes) as mutating. The run pauses at each one until someone clicks Approve in the UI; Reject fails the step and the run. Unanswered requests are rejected after min(15 min, `RUN_TIMEOUT_MS` − 60 s) (floor 30 s), so the approval gate always expires before the run timeout (default: 9 min).
+- **Approvals.** On `production` envs the plan marks data-changing steps (checkout, delete, submitting forms, account changes) as mutating. The run pauses at each one until someone clicks Approve in the UI; Reject fails the step and the run. Unanswered requests are rejected after min(15 min, `RUN_TIMEOUT_MS` − 60 s) (floor 30 s, but always at least 1 ms below `RUN_TIMEOUT_MS`), so the approval gate always expires before the run timeout (default: 9 min).
 - **`readOnly: true`** refuses mutating steps with "refused: read-only environment". Use it for sites where nothing should ever change.
-- **Enforcement** is a tool lockdown, not just instructions: the model gets no shell, file, web or plugin tools: the session ignores the operator's personal Claude Code settings, plugins, skills and CLAUDE.md (`settingSources: []`, strict MCP config), uses `dontAsk` permissions, and may call only the progress reporter and an explicit list of 13 browser tools (navigate, navigate_back, snapshot, click, type, fill_form, select_option, press_key, hover, wait_for, tabs, take_screenshot, console_messages; no evaluate, file upload, run-code, network or storage tools). The Playwright MCP is pinned (`@playwright/mcp` 0.0.88, local install) and started with only `PATH` and `HOME`. A hook checks each browser action against the step state. A run passes only if every reported step passed or was skipped; stopping early counts as failed.
+- **Enforcement** is a tool lockdown, not just instructions: the model gets no shell, file, web or plugin tools: the session ignores the operator's personal Claude Code settings, plugins, skills and CLAUDE.md (`settingSources: []`, strict MCP config), uses `dontAsk` permissions, and may call only the progress reporter and an explicit list of 13 browser tools (navigate, navigate_back, snapshot, click, type, fill_form, select_option, press_key, hover, wait_for, tabs, take_screenshot, console_messages; no evaluate, file upload, run-code, network or storage tools). The Playwright MCP is pinned (`@playwright/mcp` 0.0.88, local install) and started with only `PATH` and `HOME`; the Claude CLI subprocess gets an explicit minimal env (PATH, HOME, TMPDIR, LANG, `ANTHROPIC_*` auth/base URL, proxy and CA vars), never the service's other secrets. Non-allowed Playwright tools are also hidden from the model via `disallowedTools`. A hook checks each browser action against the step state. A run passes only if every reported step passed or was skipped; stopping early counts as failed.
 - **Cost cap.** `DAILY_COST_CAP_USD` blocks new runs (HTTP 429) once today's spend reaches it. Each run shows its cost.
 - **What the model sees:** the prompt, page snapshots and screenshots, and secret *names*. **What it never sees:** secret values (redacted from snapshots and every log/run file) or storage-state contents. **Limits:** screenshots are pixels and cannot be redacted; don't put real card data on screen. A mutating step the model fails to flag cannot be caught, so prefer `readOnly` on sensitive sites.
 - Production runs show a banner. Payment steps should stop at the payment screen unless the project's `testPaymentNote` says otherwise.
 
 ## Environment variables
 
-Agent service (`services/agent`, reads `.env` values from the process environment):
+Agent service (`services/agent`, loads the repo-root `.env` itself; real environment variables win):
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -76,7 +76,7 @@ Agent service (`services/agent`, reads `.env` values from the process environmen
 | `MAX_CONCURRENT_RUNS` | `3` | Parallel runs (min 1); extra runs queue |
 | `DAILY_COST_CAP_USD` | `20` | Daily spend cap (min 0) |
 | `COST_INPUT_PER_MTOK` / `COST_OUTPUT_PER_MTOK` | `3` / `15` | USD per million tokens; only used to estimate cost of aborted/timed-out runs |
-| `RUN_TIMEOUT_MS` | `600000` | Per-run time limit. The approval gate timeout is derived from it: min(15 min, this − 60 s), floor 30 s |
+| `RUN_TIMEOUT_MS` | `600000` | Per-run time limit. The approval gate timeout is derived from it: min(15 min, this − 60 s), floor 30 s, always < this |
 | `RUN_RETENTION_DAYS` | `30` | Run files older than this are deleted at startup |
 | `DEV_USER` | `dev` | User recorded on runs when auth is off |
 | `AUTH_ENABLED` | `false` | `true` requires sign-in headers/tickets; agent refuses to start without `AGENT_SHARED_SECRET` |
