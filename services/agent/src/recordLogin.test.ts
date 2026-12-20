@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import path from "node:path";
-import { authStatePath } from "./recordLogin.js";
+import { authStatePath, storageStateRelPath } from "./recordLogin.js";
 
 describe("authStatePath", () => {
   it("builds projects/.auth/<project>-<env>.json", () => {
@@ -10,5 +10,12 @@ describe("authStatePath", () => {
     expect(() => authStatePath("/p", "../x", "staging")).toThrow();
     expect(() => authStatePath("/p", "shop", "a/b")).toThrow();
     expect(() => authStatePath("/p", "", "staging")).toThrow();
+  });
+});
+
+describe("storageStateRelPath", () => {
+  it("prints the projects-relative path with forward slashes", () => {
+    const abs = authStatePath("/p", "my-store", "prod");
+    expect(storageStateRelPath("/p", abs)).toBe(".auth/my-store-prod.json");
   });
 });

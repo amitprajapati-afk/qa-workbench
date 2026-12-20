@@ -1,4 +1,3 @@
-import path from "node:path";
 import { CostLedger } from "./cost.js";
 import { envNumber } from "./env.js";
 import { DEV_ORIGINS, listenHost, loadIdentityConfig } from "./identity.js";
@@ -6,15 +5,20 @@ import { parseAllowedOrigins } from "./requestGuard.js";
 import { cleanupRuns } from "./retention.js";
 import { LocalChromiumProvider } from "./browser/provider.js";
 import { createServer } from "./app.js";
+import { loadProjectsLenient } from "./projects.js";
+import { findRepoRoot, loadRootEnv, resolveDirs } from "./paths.js";
 
 /** Thin entrypoint: reads env, builds the real dependencies, listens, handles signals. */
+// Paths and `.env` come from the repo root, never from the cwd; real env vars win over `.env`.
+const ROOT = findRepoRoot();
+loadRootEnv(ROOT);
+const { runsDir: RUNS_DIR, projectsDir: PROJECTS_DIR } = resolveDirs(process.env, ROOT);
 const PORT = Number(process.env.PORT ?? 4000);
 const HOST = listenHost(process.env);
-const RUNS_DIR = path.resolve("runs");
 const identity = loadIdentityConfig(process.env); // throws (refuses to start) if auth is on without a secret
 
 const app = createServer({
-  projectsDir: path.resolve(process.env.PROJECTS_DIR ?? "projects"),
+  projectsDir: PROJECTS_DIR,
   runsDir: RUNS_DIR,
   ledger: new CostLedger(RUNS_DIR, envNumber("DAILY_COST_CAP_USD", 20, { min: 0 })),
   provider: new LocalChromiumProvider(),
@@ -42,6 +46,20 @@ void cleanupRuns(RUNS_DIR, RUN_RETENTION_DAYS)
   .then((n) => n > 0 && console.log(`retention: deleted ${n} run file(s) older than ${RUN_RETENTION_DAYS} days`))
   .catch((e) => console.error("retention cleanup failed", e));
 
-app.server.listen(PORT, HOST, () =>
-  console.log(`agent service on ${HOST}:${PORT} (auth ${identity.authEnabled ? "on" : "off"})`),
-);
+app.server.listen(PORT, HOST, () => {
+  console.log(`agent service on ${HOST}:${PORT} (auth ${identity.authEnabled ? "on" : "off"})`);
+  console.log(`projects dir: ${PROJECTS_DIR}`);
+  console.log(`runs dir: ${RUNS_DIR}`);
+  void loadProjectsLenient(PROJECTS_DIR, (file, err) =>
+    console.error(`project file ${file} is invalid: ${err instanceof Error ? err.message : String(err)}`),
+  )
+    .then(({ projects, errors }) => {
+      console.log(`loaded ${projects.length} project(s)${errors.length ? `, ${errors.length} invalid file(s)` : ""}`);
+      if (projects.length === 0) {
+        console.warn(
+          `WARNING: no projects loaded from ${PROJECTS_DIR}. Copy projects.example.json to <projects dir>/<name>.json (see README); until then only ad-hoc URLs work, and credential redaction has nothing to redact.`,
+        );
+      }
+    })
+    .catch((e) => console.error(`WARNING: cannot read projects dir ${PROJECTS_DIR}:`, e instanceof Error ? e.message : e));
+});
