@@ -42,9 +42,9 @@ export async function runAgent(
   _env: EnvConfig,
   emit: Emit,
   signal: AbortSignal,
+  cdpEndpoint: string,
 ) {
   const conventions = await loadConventions(project);
-  const cdp = process.env.CDP_ENDPOINT ?? "http://localhost:9222";
 
   const steps: Step[] = [];
   const findStep = (i: number) => steps.find((s) => s.index === i);
@@ -101,7 +101,7 @@ export async function runAgent(
         workbench: reporter,
         playwright: {
           command: "npx",
-          args: ["-y", "@playwright/mcp@latest", "--cdp-endpoint", cdp],
+          args: ["-y", "@playwright/mcp@latest", "--cdp-endpoint", cdpEndpoint],
         },
       },
       allowedTools: ["mcp__workbench__*", "mcp__playwright__*"],

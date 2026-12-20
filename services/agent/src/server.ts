@@ -5,11 +5,12 @@ import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import { runAgent } from "./agent.js";
 import { Screencast } from "./screencast.js";
+import { RunQueue } from "./runQueue.js";
+import { LocalChromiumProvider, type BrowserLease } from "./browser/provider.js";
 import { getProject, type EnvConfig, type Project } from "./projects.js";
-import type { Run, RunRequest, WorkbenchEvent } from "./types.js";
+import { isTerminal, type Run, type RunRequest, type WorkbenchEvent } from "./types.js";
 
 const PORT = Number(process.env.PORT ?? 4000);
-const CDP = process.env.CDP_ENDPOINT ?? "http://localhost:9222";
 const PROJECTS_DIR = path.resolve(process.env.PROJECTS_DIR ?? "projects");
 const RUNS_DIR = path.resolve("runs");
 
@@ -53,6 +54,83 @@ async function resolveRequest(
   throw new RequestError("project or url is required");
 }
 
+const queue = new RunQueue(Number(process.env.MAX_CONCURRENT_RUNS ?? 3));
+const provider = new LocalChromiumProvider();
+const RUN_TIMEOUT_MS = Number(process.env.RUN_TIMEOUT_MS ?? 600_000);
+const activeLeases = new Set<BrowserLease>();
+
+function setStatus(run: Run, status: Run["status"], error?: string) {
+  run.status = status;
+  if (error !== undefined) run.error = error;
+  if (isTerminal(status)) run.endedAt = Date.now();
+  broadcast({ type: "run.status", runId: run.id, status, ...(error !== undefined ? { error } : {}) });
+}
+
+/**
+ * Queue -> lease -> screencast -> agent for one run. Always ends in a terminal status,
+ * always releases the lease and frees the queue slot.
+ */
+async function executeRun(run: Run, project: Project | undefined, env: EnvConfig, ac: AbortController) {
+  try {
+    await queue.run(
+      async () => {
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          ac.abort();
+        }, RUN_TIMEOUT_MS);
+        let lease: BrowserLease | undefined;
+        let cast: Screencast | undefined;
+        try {
+          setStatus(run, "planning");
+          lease = await provider.acquire(run.id);
+          activeLeases.add(lease);
+          cast = new Screencast(
+            lease.cdpEndpoint,
+            (data) => broadcast({ type: "frame", runId: run.id, data }),
+            (message) => broadcast({ type: "log", runId: run.id, level: "info", message }),
+          );
+          await cast.start();
+          await runAgent(
+            run,
+            project,
+            env,
+            (e) => void (broadcast(e), persist(run)),
+            ac.signal,
+            lease.cdpEndpoint,
+          );
+          if (timedOut) setStatus(run, "error", "run timed out");
+          else if (!isTerminal(run.status)) setStatus(run, "error", "run stopped");
+        } catch (err) {
+          if (timedOut) setStatus(run, "error", "run timed out");
+          else setStatus(run, "error", err instanceof Error ? err.message : String(err));
+        } finally {
+          clearTimeout(timer);
+          await cast?.stop().catch(() => {});
+          if (lease) {
+            activeLeases.delete(lease);
+            await lease.release().catch(() => {});
+          }
+        }
+      },
+      {
+        signal: ac.signal,
+        onQueued: (position) => broadcast({ type: "run.queued", runId: run.id, position }),
+      },
+    );
+  } catch (err) {
+    // Only reachable when the run was stopped while still queued (task never started).
+    if (err instanceof DOMException && err.name === "AbortError") {
+      setStatus(run, "failed", "stopped before start");
+    } else {
+      setStatus(run, "error", err instanceof Error ? err.message : String(err));
+    }
+  } finally {
+    await persist(run).catch(() => {});
+    aborts.delete(run.id);
+  }
+}
+
 async function startRun(req: RunRequest): Promise<Run> {
   const { project, envName, env } = await resolveRequest(req);
   const run: Run = {
@@ -64,7 +142,7 @@ async function startRun(req: RunRequest): Promise<Run> {
     url: env.baseURL,
     user: process.env.DEV_USER ?? "dev",
     prompt: req.prompt,
-    status: "planning",
+    status: "queued",
     steps: [],
     createdAt: Date.now(),
   };
@@ -73,31 +151,20 @@ async function startRun(req: RunRequest): Promise<Run> {
 
   const ac = new AbortController();
   aborts.set(run.id, ac);
-
-  const cast = new Screencast(
-    CDP,
-    (data) => broadcast({ type: "frame", runId: run.id, data }),
-    (message) => broadcast({ type: "log", runId: run.id, level: "info", message }),
-  );
-
-  (async () => {
-    try {
-      await cast.start();
-      await runAgent(run, project, env, (e) => void (broadcast(e), persist(run)), ac.signal);
-    } catch (err) {
-      run.status = "error";
-      run.error = err instanceof Error ? err.message : String(err);
-      run.endedAt = Date.now();
-      broadcast({ type: "run.status", runId: run.id, status: "error", error: run.error });
-    } finally {
-      await cast.stop();
-      await persist(run);
-      aborts.delete(run.id);
-    }
-  })();
-
+  void executeRun(run, project, env, ac);
   return run;
 }
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  for (const ac of aborts.values()) ac.abort();
+  await Promise.allSettled([...activeLeases].map((l) => l.release()));
+  process.exit(0);
+}
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());
 
 const server = http.createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -134,7 +201,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, [...runs.values()].sort((a, b) => b.createdAt - a.createdAt));
   }
 
-  if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true, cdp: CDP });
+  if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true });
 
   json(res, 404, { error: "not found" });
 });
@@ -150,4 +217,4 @@ wss.on("connection", (ws) => {
   ws.on("close", () => clients.delete(ws));
 });
 
-server.listen(PORT, () => console.log(`agent service on :${PORT}, cdp=${CDP}`));
+server.listen(PORT, () => console.log(`agent service on :${PORT}`));
