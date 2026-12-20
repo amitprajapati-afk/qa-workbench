@@ -9,3 +9,4 @@ runs/
 projects/*.json
 !projects/.gitkeep
 exports/
+*.tsbuildinfo
