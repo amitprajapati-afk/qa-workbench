@@ -6,6 +6,8 @@ import { envNumber } from "./env.js";
 import type { EnvConfig, Project } from "./projects.js";
 import type { Run, Step, WorkbenchEvent } from "./types.js";
 import { RunCostTracker, type CostSink } from "./cost.js";
+import type { ApprovalGate } from "./approvals.js";
+import { guardRunningStep, hookDecision } from "./stepGuard.js";
 
 type Emit = (e: WorkbenchEvent) => void;
 
@@ -18,7 +20,7 @@ async function loadConventions(project?: Project): Promise<string> {
   }
 }
 
-function systemPrompt(run: Run, project: Project | undefined, conventions: string) {
+function systemPrompt(run: Run, project: Project | undefined, env: EnvConfig, conventions: string) {
   return `You are an end-to-end QA test agent working inside an internal workbench.
 Target: project "${run.project}", environment "${run.env}", base URL ${run.url}.
 Test-id attribute used in this codebase: ${project?.testIdAttribute ?? "data-testid"}.
@@ -32,8 +34,22 @@ Workflow — follow exactly:
 3. Prefer test-id and role-based locators over CSS/XPath. Never invent selectors that
    you have not observed in a snapshot.
 4. Take a browser snapshot after any navigation or state change before acting on it.
-5. If a step fails, report it, then STOP. Do not improvise recovery — a human reviews it.
-6. When all steps pass, finish with a short summary of what was verified.
+5. In report_plan, set "mutating": true on every step that changes data: checkout or payment,
+   delete, forms that send email or create records, account changes. Never use real payment
+   details. ${
+     env.testPaymentNote
+       ? `Test payment instructions for this environment: ${env.testPaymentNote}`
+       : "Stop at the payment screen; do not submit a payment."
+   }
+   ${
+     run.envKind === "production"
+       ? "This is a PRODUCTION environment: mutating steps pause for human approval after you report them as running (the call blocks until a reviewer decides)."
+       : "Mutating steps may run without approval on this environment."
+   }
+   ${run.readOnly ? "This environment is READ-ONLY: mutating steps are refused and fail the run." : ""}
+   A step that is refused or rejected is a failure: report it and STOP.
+6. If a step fails, report it, then STOP. Do not improvise recovery — a human reviews it.
+7. When all steps pass, finish with a short summary of what was verified.
 
 ${conventions ? `Repo conventions (CLAUDE.md):\n${conventions}` : ""}`;
 }
@@ -41,11 +57,12 @@ ${conventions ? `Repo conventions (CLAUDE.md):\n${conventions}` : ""}`;
 export async function runAgent(
   run: Run,
   project: Project | undefined,
-  _env: EnvConfig,
+  env: EnvConfig,
   emit: Emit,
   signal: AbortSignal,
   cdpEndpoint: string,
   ledger: CostSink,
+  gate: ApprovalGate,
 ) {
   const conventions = await loadConventions(project);
 
@@ -61,10 +78,12 @@ export async function runAgent(
       tool(
         "report_plan",
         "Report the full ordered list of test steps before execution begins.",
-        { steps: z.array(z.string().min(1)).min(1) },
-        async ({ steps: texts }) => {
+        { steps: z.array(z.object({ text: z.string().min(1), mutating: z.boolean().optional() })).min(1) },
+        async ({ steps: planned }) => {
           steps.length = 0;
-          texts.forEach((text, i) => steps.push({ index: i + 1, text, status: "pending" }));
+          planned.forEach((p, i) =>
+            steps.push({ index: i + 1, text: p.text, status: "pending", ...(p.mutating ? { mutating: true } : {}) }),
+          );
           run.steps = steps;
           run.status = "running";
           emit({ type: "plan", runId: run.id, steps: [...steps] });
@@ -84,11 +103,14 @@ export async function runAgent(
         async ({ index, status, note, locator }) => {
           const step = findStep(index);
           if (!step) return { content: [{ type: "text", text: `No step ${index}.` }], isError: true };
+          if (status === "running") {
+            const g = await guardRunningStep({ run, step, gate, emit });
+            return { content: [{ type: "text", text: g.message }], ...(g.proceed ? {} : { isError: true }) };
+          }
           step.status = status;
           if (note) step.note = note;
           if (locator) step.locator = locator;
-          if (status === "running") step.startedAt = Date.now();
-          else step.endedAt = Date.now();
+          step.endedAt = Date.now();
           emit({ type: "step", runId: run.id, step: { ...step } });
           return { content: [{ type: "text", text: "ok" }] };
         },
@@ -99,13 +121,34 @@ export async function runAgent(
   const stream = query({
     prompt: run.prompt,
     options: {
-      systemPrompt: systemPrompt(run, project, conventions),
+      systemPrompt: systemPrompt(run, project, env, conventions),
       mcpServers: {
         workbench: reporter,
         playwright: {
           command: "npx",
           args: ["-y", "@playwright/mcp@latest", "--cdp-endpoint", cdpEndpoint],
         },
+      },
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: "mcp__playwright__.*",
+            hooks: [
+              async (input) => {
+                if (input.hook_event_name !== "PreToolUse") return {};
+                const d = hookDecision(input.tool_name, steps);
+                if (!d.deny) return {};
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse",
+                    permissionDecision: "deny",
+                    permissionDecisionReason: d.reason,
+                  },
+                };
+              },
+            ],
+          },
+        ],
       },
       allowedTools: ["mcp__workbench__*", "mcp__playwright__*"],
       permissionMode: "bypassPermissions",

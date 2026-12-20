@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import { runAgent } from "./agent.js";
+import { ApprovalGate } from "./approvals.js";
 import { Screencast } from "./screencast.js";
 import { CostLedger, CapExceededError, capReachedMessage } from "./cost.js";
 import { envNumber } from "./env.js";
@@ -20,6 +21,7 @@ const RUNS_DIR = path.resolve("runs");
 const clients = new Set<WebSocket>();
 const runs = new Map<string, Run>();
 const aborts = new Map<string, AbortController>();
+const gate = new ApprovalGate();
 
 function broadcast(e: WorkbenchEvent) {
   const payload = JSON.stringify(e);
@@ -88,6 +90,7 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
         const timer = setTimeout(() => {
           timedOut = true;
           ac.abort();
+          gate.cancelRun(run.id);
         }, RUN_TIMEOUT_MS);
         try {
           // Re-check the cap: runs queued before it was crossed must not start after.
@@ -120,6 +123,7 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
                 ac.signal,
                 lease.cdpEndpoint,
                 ledger,
+                gate,
               ),
           );
           if (timedOut) setStatus(run, "error", "run timed out");
@@ -130,6 +134,7 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
           else setStatus(run, "error", err instanceof Error ? err.message : String(err));
         } finally {
           clearTimeout(timer);
+          gate.cancelRun(run.id);
         }
       },
       {
@@ -183,6 +188,7 @@ async function shutdown() {
   server.close();
   wss.close();
   for (const ac of aborts.values()) ac.abort();
+  for (const id of aborts.keys()) gate.cancelRun(id);
   await tracker.settled(SHUTDOWN_GRACE_MS); // runs persist their terminal status in their own cleanup
   await Promise.allSettled([...activeLeases].map((l) => withTimeout(l.release(), CLEANUP_TIMEOUT_MS)));
   process.exit(0);
@@ -220,7 +226,16 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && req.url?.match(/^\/runs\/[^/]+\/stop$/)) {
     const id = req.url.split("/")[2];
     aborts.get(id)?.abort();
+    gate.cancelRun(id);
     return json(res, 200, { ok: true });
+  }
+
+  const decide = req.method === "POST" ? req.url?.match(/^\/runs\/([^/]+)\/steps\/([^/]+)\/(approve|reject)$/) : null;
+  if (decide) {
+    const [, id, rawIndex, action] = decide;
+    if (!/^[1-9]\d*$/.test(rawIndex)) return json(res, 400, { error: "invalid step index" });
+    const ok = gate.resolve(id, Number(rawIndex), action === "approve" ? "approved" : "rejected");
+    return ok ? json(res, 200, { ok: true }) : json(res, 404, { error: "no pending approval" });
   }
 
   if (req.method === "GET" && req.url === "/runs") {
