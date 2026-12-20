@@ -9,6 +9,7 @@ import { RunCostTracker, type CostSink } from "./cost.js";
 import type { ApprovalGate } from "./approvals.js";
 import { canSetPlan, guardReportStep, newGuardState } from "./stepGuard.js";
 import { buildToolPolicy } from "./toolPolicy.js";
+import { collectSecrets } from "./redact.js";
 import { makeFillSecret } from "./fillSecret.js";
 
 type Emit = (e: WorkbenchEvent) => void;
@@ -79,6 +80,7 @@ export async function runAgent(
 
   const steps: Step[] = [];
   const guardState = newGuardState();
+  const secrets = collectSecrets(project, process.env); // same set the server sinks redact with
   const findStep = (i: number) => steps.find((s) => s.index === i);
 
   // In-process MCP server: gives the model a structured channel to report
@@ -151,7 +153,7 @@ export async function runAgent(
           args: ["-y", "@playwright/mcp@latest", "--cdp-endpoint", cdpEndpoint],
         },
       },
-      ...buildToolPolicy(() => ({ envKind: run.envKind, readOnly: run.readOnly, steps, ...guardState })),
+      ...buildToolPolicy(() => ({ envKind: run.envKind, readOnly: run.readOnly, steps, secrets, ...guardState })),
       permissionMode: "bypassPermissions",
       maxTurns: 80,
       abortController: abortFrom(signal),

@@ -9,7 +9,8 @@ import { Screencast } from "./screencast.js";
 import { CostLedger, CapExceededError, capReachedMessage } from "./cost.js";
 import { envNumber } from "./env.js";
 import { cleanupRuns } from "./retention.js";
-import { collectSecrets, redactDeep, sanitizeRunForPersist } from "./redact.js";
+import { collectSecrets } from "./redact.js";
+import { listRunsRedacted, persistRun, safeEvent } from "./sinks.js";
 import { RunQueue } from "./runQueue.js";
 import { RunTracker, withLeasedBrowser, withTimeout } from "./runSupport.js";
 import { LocalChromiumProvider, type BrowserLease } from "./browser/provider.js";
@@ -25,23 +26,23 @@ const runs = new Map<string, Run>();
 const aborts = new Map<string, AbortController>();
 const gate = new ApprovalGate();
 
-/** Secret values per live run (collected once per run); every outbound event and persisted run is redacted with them. */
+/**
+ * Secret values per run, collected once. Kept for as long as the run stays in `runs` (which is
+ * forever today; delete both together if eviction is ever added) so GET /runs stays redacted.
+ */
 const runSecrets = new Map<string, string[]>();
 const secretsFor = (id: string) => runSecrets.get(id) ?? [];
 
 function broadcast(e: WorkbenchEvent) {
-  const id = e.type === "run.created" ? e.run.id : e.runId;
-  const secrets = secretsFor(id);
-  // Frames are JPEG data, not text a secret can leak through: skip the deep copy on the hot path.
-  const safe = e.type === "frame" || secrets.length === 0 ? e : redactDeep(e, secrets);
-  const payload = JSON.stringify(safe);
+  const payload = JSON.stringify(safeEvent(e, secretsFor(e.type === "run.created" ? e.run.id : e.runId)));
   for (const ws of clients) if (ws.readyState === WebSocket.OPEN) ws.send(payload);
 }
 
 async function persist(run: Run) {
-  await mkdir(RUNS_DIR, { recursive: true });
-  const safe = sanitizeRunForPersist(run, secretsFor(run.id));
-  await writeFile(path.join(RUNS_DIR, `${run.id}.json`), JSON.stringify(safe, null, 2));
+  await persistRun(run, secretsFor, async (id, json) => {
+    await mkdir(RUNS_DIR, { recursive: true });
+    await writeFile(path.join(RUNS_DIR, `${id}.json`), json);
+  });
 }
 
 class RequestError extends Error {}
@@ -162,7 +163,6 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
     }
   } finally {
     await persist(run).catch(() => {});
-    runSecrets.delete(run.id);
     aborts.delete(run.id);
   }
 }
@@ -252,11 +252,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && req.url === "/runs") {
-    return json(
-      res,
-      200,
-      [...runs.values()].sort((a, b) => b.createdAt - a.createdAt).map((r) => redactDeep(r, secretsFor(r.id))),
-    );
+    return json(res, 200, listRunsRedacted(runs.values(), secretsFor));
   }
 
   if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true });

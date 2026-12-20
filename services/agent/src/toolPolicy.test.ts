@@ -35,3 +35,25 @@ describe("buildToolPolicy", () => {
     expect(await call("mcp__playwright__browser_click")).toBeUndefined();
   });
 });
+
+describe("PostToolUse output redaction", () => {
+  const S = "fake-s3cret-VALUE";
+  const policy = buildToolPolicy(() => ({ envKind: "test", readOnly: false, steps: [], secrets: [S], ...newGuardState() }));
+  const post = async (tool_name: string, tool_response: unknown) =>
+    (await (policy.hooks.PostToolUse[0].hooks[0] as any)(
+      { hook_event_name: "PostToolUse", tool_name, tool_input: {}, tool_response, tool_use_id: "t" },
+      "t",
+      { signal: new AbortController().signal },
+    )) as any;
+  it("registers a PostToolUse hook", () => expect(policy.hooks.PostToolUse.length).toBe(1));
+  it("rewrites playwright output containing a secret", async () => {
+    const out = await post("mcp__playwright__browser_snapshot", [{ type: "text", text: `textbox "Key": ${S}` }]);
+    expect(out.hookSpecificOutput.hookEventName).toBe("PostToolUse");
+    expect(out.hookSpecificOutput.updatedToolOutput).toEqual([{ type: "text", text: 'textbox "Key": [redacted]' }]);
+    expect(out.hookSpecificOutput.updatedMCPToolOutput).toEqual(out.hookSpecificOutput.updatedToolOutput);
+  });
+  it("leaves clean output and non-playwright tools alone", async () => {
+    expect(await post("mcp__playwright__browser_snapshot", [{ type: "text", text: "ok" }])).toEqual({});
+    expect(await post("mcp__workbench__report_step", [{ type: "text", text: S }])).toEqual({});
+  });
+});

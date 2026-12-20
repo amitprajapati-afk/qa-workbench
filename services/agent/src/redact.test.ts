@@ -63,3 +63,23 @@ describe("sanitizeRunForPersist", () => {
     expect(sanitizeRunForPersist(mk("failed"), []).steps[0].screenshot).toBe("AAA");
   });
 });
+
+import { redactToolOutput } from "./redact.js";
+describe("redactToolOutput", () => {
+  const S = "fake-s3cret-VALUE";
+  it("redacts text blocks across multiple blocks and leaves image blocks untouched", () => {
+    const img = { type: "image", source: { type: "base64", data: `AAA${S}AAA` } };
+    const r = redactToolOutput([{ type: "text", text: `textbox: ${S}` }, img, { type: "text", text: `again ${S}` }], [S]);
+    expect(r.changed).toBe(true);
+    expect(r.output).toEqual([{ type: "text", text: "textbox: [redacted]" }, img, { type: "text", text: "again [redacted]" }]);
+    expect((r.output as unknown[])[1]).toBe(img);
+  });
+  it("handles {content:[...]} and plain strings", () => {
+    expect(redactToolOutput({ content: [{ type: "text", text: S }] }, [S]).output).toEqual({ content: [{ type: "text", text: "[redacted]" }] });
+    expect(redactToolOutput(`a ${S}`, [S]).output).toBe("a [redacted]");
+  });
+  it("reports unchanged with no secrets or no match", () => {
+    expect(redactToolOutput([{ type: "text", text: S }], []).changed).toBe(false);
+    expect(redactToolOutput([{ type: "text", text: "clean" }], [S]).changed).toBe(false);
+  });
+});

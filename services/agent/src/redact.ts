@@ -41,3 +41,29 @@ export function sanitizeRunForPersist(run: Run, secrets: string[]): Run {
   }
   return copy;
 }
+
+/**
+ * Rewrites an MCP tool response so secrets never reach the model. Text is redacted; image blocks
+ * ({type:"image"}) pass through untouched (screenshots are an inherent limit: pixels are not redacted).
+ * `changed` is false when nothing needed rewriting.
+ */
+export function redactToolOutput(output: unknown, secrets: string[]): { changed: boolean; output: unknown } {
+  let changed = false;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") {
+      const r = redact(v, secrets);
+      if (r !== v) changed = true;
+      return r;
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") {
+      if ((v as { type?: unknown }).type === "image") return v;
+      const out: Record<string, unknown> = {};
+      for (const [k, val] of Object.entries(v)) out[k] = walk(val);
+      return out;
+    }
+    return v;
+  };
+  const result = walk(output);
+  return changed ? { changed, output: result } : { changed, output };
+}
