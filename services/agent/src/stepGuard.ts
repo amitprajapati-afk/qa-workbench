@@ -1,9 +1,21 @@
 import { stepPolicy, type Decision } from "./approvals.js";
+import type { EnvKind } from "./projects.js";
 import type { Run, Step, WorkbenchEvent } from "./types.js";
 
 export interface GuardGate {
   request(runId: string, index: number): Promise<Decision>;
 }
+
+/** Per-run guard state (not persisted). `halted` latches after any refusal/rejection. */
+export interface GuardState {
+  halted: boolean;
+  /** Step indexes that went through the guard to `running`. */
+  cleared: Set<number>;
+}
+export const newGuardState = (): GuardState => ({ halted: false, cleared: new Set() });
+
+/** A plan can be set exactly once per run. */
+export const canSetPlan = (steps: readonly Step[]) => steps.length === 0;
 
 export interface GuardResult {
   proceed: boolean;
@@ -20,14 +32,20 @@ export async function guardRunningStep(o: {
   step: Step;
   gate: GuardGate;
   emit: (e: WorkbenchEvent) => void;
+  state: GuardState;
 }): Promise<GuardResult> {
-  const { run, step, gate, emit } = o;
+  const { run, step, gate, emit, state } = o;
+  if (state.halted) return { proceed: false, message: "run halted: a step was refused or rejected" };
+  if (step.status !== "pending" && step.status !== "running") {
+    return { proceed: false, message: `step ${step.index} is already ${step.status}` };
+  }
   const emitStep = () => emit({ type: "step", runId: run.id, step: { ...step } });
   const setRun = (status: Run["status"]) => {
     run.status = status;
     emit({ type: "run.status", runId: run.id, status });
   };
   const fail = (note: string): GuardResult => {
+    state.halted = true;
     step.status = "failed";
     step.note = note;
     step.endedAt = Date.now();
@@ -48,19 +66,76 @@ export async function guardRunningStep(o: {
     if (decision === "rejected") return fail("rejected by a reviewer");
   }
 
+  state.cleared.add(step.index);
   step.status = "running";
   step.startedAt = Date.now();
   emitStep();
   return { proceed: true, message: "ok" };
 }
 
-/** PreToolUse decision: browser tools are blocked while any step awaits human approval. */
-export function hookDecision(toolName: string, steps: readonly Step[]): { deny: boolean; reason?: string } {
+/** Handles every report_step transition. Non-running statuses cannot bypass the approval guard. */
+export async function guardReportStep(o: {
+  run: Pick<Run, "id" | "envKind" | "readOnly" | "status">;
+  step: Step;
+  status: "running" | "passed" | "failed" | "skipped";
+  note?: string;
+  locator?: string;
+  gate: GuardGate;
+  emit: (e: WorkbenchEvent) => void;
+  state: GuardState;
+}): Promise<GuardResult> {
+  const { run, step, status, state, emit } = o;
+  if (state.halted) return { proceed: false, message: "run halted: a step was refused or rejected" };
+  if (status === "running") return guardRunningStep(o);
+  if (step.status === "failed") return { proceed: false, message: `step ${step.index} already failed` };
+  const needsClearing = stepPolicy({ kind: run.envKind, readOnly: run.readOnly }, step) !== "none";
+  if (status !== "failed" && needsClearing && !state.cleared.has(step.index)) {
+    state.halted = true;
+    step.status = "failed";
+    step.note = "mutating step was not approved";
+    step.endedAt = Date.now();
+    emit({ type: "step", runId: run.id, step: { ...step } });
+    return { proceed: false, message: step.note };
+  }
+  step.status = status;
+  if (o.note) step.note = o.note;
+  if (o.locator) step.locator = o.locator;
+  step.endedAt = Date.now();
+  emit({ type: "step", runId: run.id, step: { ...step } });
+  return { proceed: true, message: "ok" };
+}
+
+export interface HookContext {
+  envKind: EnvKind;
+  readOnly: boolean;
+  halted: boolean;
+  cleared: ReadonlySet<number>;
+}
+
+const deny = (reason: string) => ({ deny: true, reason });
+
+/** PreToolUse decision for browser tools. */
+export function hookDecision(
+  toolName: string,
+  steps: readonly Step[],
+  ctx: HookContext,
+): { deny: boolean; reason?: string } {
   if (!toolName.startsWith("mcp__playwright__")) return { deny: false };
-  if (!steps.some((s) => s.status === "awaiting_approval")) return { deny: false };
-  return {
-    deny: true,
-    reason:
+  if (ctx.halted) return deny("The run was halted because a step was refused or rejected. Do not use browser tools; end the run.");
+  if (steps.some((s) => s.status === "awaiting_approval")) {
+    return deny(
       "The current step is awaiting human approval. Do not use browser tools; wait for human approval — report_step will return once a reviewer decides.",
-  };
+    );
+  }
+  if (ctx.envKind === "production" || ctx.readOnly) {
+    const running = steps.filter((s) => s.status === "running");
+    if (running.length !== 1) {
+      return deny("Browser tools are denied until exactly one step is reported as running. Call report_step with status \"running\" BEFORE touching the browser.");
+    }
+    const [cur] = running;
+    if (cur.mutating && !ctx.cleared.has(cur.index)) {
+      return deny("This mutating step has not been approved. Do not use browser tools.");
+    }
+  }
+  return { deny: false };
 }

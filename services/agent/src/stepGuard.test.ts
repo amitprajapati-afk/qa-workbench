@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { Decision } from "./approvals.js";
-import { guardRunningStep, hookDecision, type GuardGate } from "./stepGuard.js";
+import { canSetPlan, guardReportStep, guardRunningStep, hookDecision, newGuardState, type GuardGate } from "./stepGuard.js";
 import type { Run, Step, WorkbenchEvent } from "./types.js";
 
 function setup(over: Partial<Run> = {}, stepOver: Partial<Step> = {}) {
@@ -14,7 +14,7 @@ const gateReturning = (d: Decision): GuardGate => ({ request: async () => d });
 describe("guardRunningStep", () => {
   it("no policy → running, proceeds", async () => {
     const { step, run, emit } = setup({}, { mutating: false });
-    const r = await guardRunningStep({ run, step, gate: gateReturning("approved"), emit });
+    const r = await guardRunningStep({ run, step, gate: gateReturning("approved"), emit, state: newGuardState() });
     expect(r.proceed).toBe(true);
     expect(step.status).toBe("running");
     expect(step.startedAt).toBeTypeOf("number");
@@ -24,7 +24,7 @@ describe("guardRunningStep", () => {
     const { step, run, events, emit } = setup({}, { mutating: true });
     let release!: (d: Decision) => void;
     const gate: GuardGate = { request: () => new Promise<Decision>((r) => (release = r)) };
-    const p = guardRunningStep({ run, step, gate, emit });
+    const p = guardRunningStep({ run, step, gate, emit, state: newGuardState() });
     expect(step.status).toBe("awaiting_approval");
     expect(run.status).toBe("awaiting_approval");
     expect(events.some((e) => e.type === "approval.requested" && e.index === 1)).toBe(true);
@@ -37,7 +37,7 @@ describe("guardRunningStep", () => {
   });
   it("approve → rejected → step failed, run not left awaiting_approval", async () => {
     const { step, run, emit } = setup({}, { mutating: true });
-    const r = await guardRunningStep({ run, step, gate: gateReturning("rejected"), emit });
+    const r = await guardRunningStep({ run, step, gate: gateReturning("rejected"), emit, state: newGuardState() });
     expect(r.proceed).toBe(false);
     expect(step.status).toBe("failed");
     expect(step.note).toBe("rejected by a reviewer");
@@ -46,7 +46,7 @@ describe("guardRunningStep", () => {
   it("refuse → failed with read-only note, gate never asked", async () => {
     const { step, run, emit } = setup({ readOnly: true, envKind: "test" }, { mutating: true });
     const gate: GuardGate = { request: async () => { throw new Error("must not be called"); } };
-    const r = await guardRunningStep({ run, step, gate, emit });
+    const r = await guardRunningStep({ run, step, gate, emit, state: newGuardState() });
     expect(r.proceed).toBe(false);
     expect(step.status).toBe("failed");
     expect(step.note).toBe("refused: read-only environment");
@@ -55,7 +55,7 @@ describe("guardRunningStep", () => {
     const { step, run, emit } = setup({}, { mutating: true });
     let cancel!: () => void;
     const gate: GuardGate = { request: () => new Promise<Decision>((r) => (cancel = () => r("rejected"))) };
-    const p = guardRunningStep({ run, step, gate, emit });
+    const p = guardRunningStep({ run, step, gate, emit, state: newGuardState() });
     expect(run.status).toBe("awaiting_approval");
     cancel();
     const r = await p;
@@ -66,15 +66,98 @@ describe("guardRunningStep", () => {
 });
 
 describe("hookDecision", () => {
-  const waiting = [{ index: 1, text: "x", status: "awaiting_approval" } as Step];
-  const idle = [{ index: 1, text: "x", status: "running" } as Step];
+  const mk = (status: Step["status"], mutating = false, index = 1) => ({ index, text: "x", status, mutating }) as Step;
+  const prod = { envKind: "production", readOnly: false } as const;
+  const test = { envKind: "test", readOnly: false } as const;
+  const ctx = (env: { envKind: "test" | "production"; readOnly: boolean }, o: { halted?: boolean; cleared?: number[] } = {}) => ({
+    ...env,
+    halted: o.halted ?? false,
+    cleared: new Set(o.cleared ?? []),
+  });
+  const click = "mcp__playwright__browser_click";
   it("denies playwright tools while a step awaits approval", () => {
-    const d = hookDecision("mcp__playwright__browser_click", waiting);
+    const d = hookDecision(click, [mk("awaiting_approval", true)], ctx(test));
     expect(d.deny).toBe(true);
     expect(d.reason).toMatch(/wait for human approval/i);
   });
-  it("allows playwright tools otherwise", () => expect(hookDecision("mcp__playwright__browser_click", idle).deny).toBe(false));
-  it("allows non-playwright tools even while awaiting", () => {
-    expect(hookDecision("mcp__workbench__report_step", waiting).deny).toBe(false);
+  it("allows non-playwright tools even while awaiting", () =>
+    expect(hookDecision("mcp__workbench__report_step", [mk("awaiting_approval", true)], ctx(prod)).deny).toBe(false));
+  it("test env: allows with no running step", () => expect(hookDecision(click, [mk("pending")], ctx(test)).deny).toBe(false));
+  it("production: no running step → deny", () => expect(hookDecision(click, [mk("pending")], ctx(prod)).deny).toBe(true));
+  it("production: running non-mutating → allow", () => expect(hookDecision(click, [mk("running")], ctx(prod)).deny).toBe(false));
+  it("production: running mutating not cleared → deny", () =>
+    expect(hookDecision(click, [mk("running", true)], ctx(prod)).deny).toBe(true));
+  it("production: running mutating cleared → allow", () =>
+    expect(hookDecision(click, [mk("running", true)], ctx(prod, { cleared: [1] })).deny).toBe(false));
+  it("production: two running steps → deny", () =>
+    expect(hookDecision(click, [mk("running", false, 1), mk("running", false, 2)], ctx(prod)).deny).toBe(true));
+  it("readOnly test env also requires a running step", () =>
+    expect(hookDecision(click, [mk("pending")], ctx({ envKind: "test", readOnly: true })).deny).toBe(true));
+  it("halted denies everything playwright, even on test env", () =>
+    expect(hookDecision(click, [mk("running")], ctx(test, { halted: true })).deny).toBe(true));
+});
+
+describe("halting latch and report guard", () => {
+  it("rejection halts the run", async () => {
+    const { step, run, emit } = setup({}, { mutating: true });
+    const state = newGuardState();
+    await guardRunningStep({ run, step, gate: gateReturning("rejected"), emit, state });
+    expect(state.halted).toBe(true);
+    expect(hookDecision("mcp__playwright__x", [step], { ...run, ...state }).deny).toBe(true);
+  });
+  it("refusal halts the run", async () => {
+    const { step, run, emit } = setup({ readOnly: true }, { mutating: true });
+    const state = newGuardState();
+    await guardRunningStep({ run, step, gate: gateReturning("approved"), emit, state });
+    expect(state.halted).toBe(true);
+  });
+  it("running on an already failed step is an error and never asks the gate", async () => {
+    const { step, run, emit } = setup({}, { mutating: true, status: "failed" });
+    const gate: GuardGate = { request: async () => { throw new Error("no"); } };
+    const r = await guardReportStep({ run, step, status: "running", gate, emit, state: newGuardState() });
+    expect(r.proceed).toBe(false);
+  });
+  it("halted run: any report_step is an error", async () => {
+    const { step, run, emit } = setup();
+    const state = newGuardState();
+    state.halted = true;
+    const r = await guardReportStep({ run, step, status: "passed", gate: gateReturning("approved"), emit, state });
+    expect(r.proceed).toBe(false);
+  });
+  it("passed on an uncleared flagged step is refused, step failed, run halted", async () => {
+    const { step, run, emit } = setup({}, { mutating: true });
+    const state = newGuardState();
+    const r = await guardReportStep({ run, step, status: "passed", gate: gateReturning("approved"), emit, state });
+    expect(r.proceed).toBe(false);
+    expect(step.status).toBe("failed");
+    expect(step.note).toBe("mutating step was not approved");
+    expect(state.halted).toBe(true);
+  });
+  it("skipped on an uncleared flagged step is refused too", async () => {
+    const { step, run, emit } = setup({}, { mutating: true });
+    const r = await guardReportStep({ run, step, status: "skipped", gate: gateReturning("approved"), emit, state: newGuardState() });
+    expect(r.proceed).toBe(false);
+  });
+  it("passed works on a non-flagged step and on a cleared flagged step", async () => {
+    const a = setup({}, { mutating: false });
+    const ra = await guardReportStep({ run: a.run, step: a.step, status: "passed", gate: gateReturning("approved"), emit: a.emit, state: newGuardState() });
+    expect(ra.proceed).toBe(true);
+    expect(a.step.status).toBe("passed");
+    const b = setup({}, { mutating: true });
+    const state = newGuardState();
+    await guardReportStep({ run: b.run, step: b.step, status: "running", gate: gateReturning("approved"), emit: b.emit, state });
+    const rb = await guardReportStep({ run: b.run, step: b.step, status: "passed", note: "done", gate: gateReturning("approved"), emit: b.emit, state });
+    expect(rb.proceed).toBe(true);
+    expect(b.step.status).toBe("passed");
+  });
+  it("failed on an uncleared flagged step is allowed (it is a failure anyway)", async () => {
+    const { step, run, emit } = setup({}, { mutating: true });
+    const r = await guardReportStep({ run, step, status: "failed", gate: gateReturning("approved"), emit, state: newGuardState() });
+    expect(r.proceed).toBe(true);
+    expect(step.status).toBe("failed");
+  });
+  it("canSetPlan: only once per run", () => {
+    expect(canSetPlan([])).toBe(true);
+    expect(canSetPlan([{ index: 1, text: "x", status: "pending" }])).toBe(false);
   });
 });

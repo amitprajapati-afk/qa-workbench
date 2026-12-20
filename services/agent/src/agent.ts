@@ -7,7 +7,8 @@ import type { EnvConfig, Project } from "./projects.js";
 import type { Run, Step, WorkbenchEvent } from "./types.js";
 import { RunCostTracker, type CostSink } from "./cost.js";
 import type { ApprovalGate } from "./approvals.js";
-import { guardRunningStep, hookDecision } from "./stepGuard.js";
+import { canSetPlan, guardReportStep, newGuardState } from "./stepGuard.js";
+import { buildToolPolicy } from "./toolPolicy.js";
 
 type Emit = (e: WorkbenchEvent) => void;
 
@@ -47,6 +48,12 @@ Workflow — follow exactly:
        : "Mutating steps may run without approval on this environment."
    }
    ${run.readOnly ? "This environment is READ-ONLY: mutating steps are refused and fail the run." : ""}
+   When in doubt, mark the step mutating: true. Final-submit actions (Place order, Pay, Submit,
+   Send, Delete, Save changes, Confirm) always belong to a step flagged mutating.
+   Never perform a data-changing action under a step you did not flag mutating. Re-planning is
+   not allowed (report_plan works once): report the step failed instead.
+   Browser tools are DENIED until a step is reported "running": call report_step with status
+   "running" BEFORE touching the browser, for every step, one step at a time.
    A step that is refused or rejected is a failure: report it and STOP.
 6. If a step fails, report it, then STOP. Do not improvise recovery — a human reviews it.
 7. When all steps pass, finish with a short summary of what was verified.
@@ -67,6 +74,7 @@ export async function runAgent(
   const conventions = await loadConventions(project);
 
   const steps: Step[] = [];
+  const guardState = newGuardState();
   const findStep = (i: number) => steps.find((s) => s.index === i);
 
   // In-process MCP server: gives the model a structured channel to report
@@ -80,7 +88,12 @@ export async function runAgent(
         "Report the full ordered list of test steps before execution begins.",
         { steps: z.array(z.object({ text: z.string().min(1), mutating: z.boolean().optional() })).min(1) },
         async ({ steps: planned }) => {
-          steps.length = 0;
+          if (guardState.halted || !canSetPlan(steps)) {
+            return {
+              content: [{ type: "text" as const, text: "A plan can only be set once per run and re-planning is not allowed. Report the step failed instead." }],
+              isError: true,
+            };
+          }
           planned.forEach((p, i) =>
             steps.push({ index: i + 1, text: p.text, status: "pending", ...(p.mutating ? { mutating: true } : {}) }),
           );
@@ -103,16 +116,8 @@ export async function runAgent(
         async ({ index, status, note, locator }) => {
           const step = findStep(index);
           if (!step) return { content: [{ type: "text", text: `No step ${index}.` }], isError: true };
-          if (status === "running") {
-            const g = await guardRunningStep({ run, step, gate, emit });
-            return { content: [{ type: "text", text: g.message }], ...(g.proceed ? {} : { isError: true }) };
-          }
-          step.status = status;
-          if (note) step.note = note;
-          if (locator) step.locator = locator;
-          step.endedAt = Date.now();
-          emit({ type: "step", runId: run.id, step: { ...step } });
-          return { content: [{ type: "text", text: "ok" }] };
+          const g = await guardReportStep({ run, step, status, note, locator, gate, emit, state: guardState });
+          return { content: [{ type: "text" as const, text: g.message }], ...(g.proceed ? {} : { isError: true }) };
         },
       ),
     ],
@@ -129,28 +134,7 @@ export async function runAgent(
           args: ["-y", "@playwright/mcp@latest", "--cdp-endpoint", cdpEndpoint],
         },
       },
-      hooks: {
-        PreToolUse: [
-          {
-            matcher: "mcp__playwright__.*",
-            hooks: [
-              async (input) => {
-                if (input.hook_event_name !== "PreToolUse") return {};
-                const d = hookDecision(input.tool_name, steps);
-                if (!d.deny) return {};
-                return {
-                  hookSpecificOutput: {
-                    hookEventName: "PreToolUse",
-                    permissionDecision: "deny",
-                    permissionDecisionReason: d.reason,
-                  },
-                };
-              },
-            ],
-          },
-        ],
-      },
-      allowedTools: ["mcp__workbench__*", "mcp__playwright__*"],
+      ...buildToolPolicy(() => ({ envKind: run.envKind, readOnly: run.readOnly, steps, ...guardState })),
       permissionMode: "bypassPermissions",
       maxTurns: 80,
       abortController: abortFrom(signal),
