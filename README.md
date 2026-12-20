@@ -1,32 +1,110 @@
 # QA Workbench
 
-Internal agentic test bench for DevX AI Labs QA. Type a test in plain English, watch Claude
-execute it live in a browser against a client's UAT, read each step's result on the tape, then
-(M2) export it as a Playwright spec into the client repo.
-
-Built for internal use only. See `CLAUDE.md` for architecture, milestones and conventions.
+Internal test bench for the DevX AI Labs QA team. Type a test in plain English, watch Claude run it live in a
+real browser, and read each step's result on the tape. Works against any web platform, including production
+sites (with guard rails, below). Plan review, Playwright export, test manager and heal are on the roadmap
+(`CLAUDE.md`).
 
 ## Quick start
 
 ```bash
-cp .env.example .env    # set ANTHROPIC_API_KEY and CLIENT_REPOS_DIR
-docker compose up --build
+cp .env.example .env    # then add ANTHROPIC_API_KEY yourself
+cd services/agent && npm i && npm run browsers && npm run dev
+cd apps/web && npm i && npm run dev      # in a second terminal
 ```
 
-Then open http://localhost:3000, pick a client and environment, and run a test.
+Open http://localhost:3000. `npm run browsers` downloads Chromium once. Each run gets its own Chromium.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `apps/web` | Next.js UI — browser view, step tape, composer |
-| `services/agent` | Claude Agent SDK loop, Playwright MCP, screencast relay, HTTP/WS API |
-| `services/browser` | Shared headless Chromium exposed over CDP |
-| `clients/<name>` | Per-client config: envs, repo path, conventions |
-| `runs/` | Per-run JSON, git-ignored |
+| `apps/web` | Next.js UI: live browser view, step tape, composer, approvals |
+| `services/agent` | Claude Agent SDK loop, Playwright MCP, per-run browser provider, HTTP/WS API on :4000 |
+| `projects/` | Your project configs (`<name>.json`, git-ignored) and `.auth/` storage states |
+| `runs/` | Per-run JSON and the daily cost ledger (git-ignored) |
 
-## Adding a client
+## Projects
 
-Create `clients/<name>/client.json` with `name`, `envs.<env>.baseURL`, `repo`, `conventions` and `testIdAttribute`, point `repo` at the
-mounted path of that client's automation repo, and add the name to `CLIENTS` in
-`apps/web/components/Composer.tsx` (M3 removes this manual step).
+A project is a name plus a base URL per environment. Nothing is hardcoded. Copy the example and edit:
+
+```bash
+cp projects.example.json projects/<name>.json   # keep ONE object in the file (the example is a list of two samples)
+```
+
+The file name must equal the `name` field (letters, digits, `_`, `-`). `projects/*.json` is git-ignored; this repo is public, so never commit real URLs or secrets.
+
+| Field | Meaning |
+|---|---|
+| `name` | Project name; must match the file name |
+| `envs.<env>.baseURL` | Where the run starts |
+| `envs.<env>.kind` | `test` or `production`. **Defaults to `production` when omitted**, so forgetting is the safe direction |
+| `envs.<env>.readOnly` | `true` refuses any data-changing step outright (default `false`) |
+| `envs.<env>.storageState` | Playwright storage-state file (path relative to `projects/`, must stay inside it). Create it with `npm run record-login` |
+| `envs.<env>.testPaymentNote` | Text given to the agent about test payments |
+| `testIdAttribute` | Test-id attribute the agent prefers (default `data-testid`) |
+| `credentials` | Map of `secretName` → `ENV_VAR_NAME`. The value is read from the agent's environment (put it in `.env`); the model only ever sees the secret name |
+| `conventions`, `repo` | Optional. If both are set, `<repo>/<conventions>` is read and added to the prompt. `repo` is a local path |
+
+**Recording a login** (SSO/MFA friendly): `cd services/agent && npm run record-login -- <project> <env>`. A browser opens; log in, press Enter in the terminal. The session is saved to `projects/.auth/<project>-<env>.json`; then set `"storageState": ".auth/<project>-<env>.json"` on that env. A missing or unreadable file fails the run rather than running logged out.
+
+## Running against production
+
+- **Approvals.** On `production` envs the plan marks data-changing steps (checkout, delete, submitting forms, account changes) as mutating. The run pauses at each one until someone clicks Approve in the UI; Reject fails the step and the run. Unanswered requests are rejected after 15 minutes.
+- **`readOnly: true`** refuses mutating steps with "refused: read-only environment". Use it for sites where nothing should ever change.
+- **Enforcement** is a tool lockdown, not just instructions: the model gets no shell, file or web tools, only the browser and the progress reporter, and a hook checks each browser action against the step state.
+- **Cost cap.** `DAILY_COST_CAP_USD` blocks new runs (HTTP 429) once today's spend reaches it. Each run shows its cost.
+- **What the model sees:** the prompt, page snapshots and screenshots, and secret *names*. **What it never sees:** secret values (redacted from snapshots and every log/run file) or storage-state contents. **Limits:** screenshots are pixels and cannot be redacted; don't put real card data on screen. A mutating step the model fails to flag cannot be caught, so prefer `readOnly` on sensitive sites.
+- Production runs show a banner. Payment steps should stop at the payment screen unless the project's `testPaymentNote` says otherwise.
+
+## Environment variables
+
+Agent service (`services/agent`, reads `.env` values from the process environment):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | none | API key for the Claude Agent SDK (required to run tests) |
+| `PORT` | `4000` | Agent HTTP/WS port |
+| `HOST` | `127.0.0.1` | Bind address; set only when hosting behind a reverse proxy |
+| `PROJECTS_DIR` | `./projects` | Project configs and `.auth/` (also used by `record-login`) |
+| `MAX_CONCURRENT_RUNS` | `3` | Parallel runs (min 1); extra runs queue |
+| `DAILY_COST_CAP_USD` | `20` | Daily spend cap (min 0) |
+| `COST_INPUT_PER_MTOK` / `COST_OUTPUT_PER_MTOK` | `3` / `15` | USD per million tokens; only used to estimate cost of aborted/timed-out runs |
+| `RUN_TIMEOUT_MS` | `600000` | Per-run time limit |
+| `RUN_RETENTION_DAYS` | `30` | Run files older than this are deleted at startup |
+| `DEV_USER` | `dev` | User recorded on runs when auth is off |
+| `AUTH_ENABLED` | `false` | `true` requires sign-in headers/tickets; agent refuses to start without `AGENT_SHARED_SECRET` |
+| `AGENT_SHARED_SECRET` | empty | Shared by agent and web server; long random value, never sent to browsers |
+| `ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed when auth is on (exact match); empty rejects all |
+| *(each name in a project's `credentials`)* | none | Holds the secret value for that project |
+
+Web app (`apps/web`; `NEXT_PUBLIC_*` are inlined at **build time**):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `NEXT_PUBLIC_AGENT_HTTP` | `http://localhost:4000` | Agent URL used by the browser when auth is off |
+| `NEXT_PUBLIC_AGENT_WS` | `ws://localhost:4000/ws` | Agent WebSocket URL; set it when hosting |
+| `NEXT_PUBLIC_AUTH_ENABLED` | `false` | Build-time switch for the sign-in UI/proxy path |
+| `AUTH_ENABLED` | `false` | Server-side sign-in enforcement (middleware); keep equal to the agent's |
+| `AGENT_HTTP_URL` | `http://127.0.0.1:4000` | Where the Next.js proxy reaches the agent |
+| `AGENT_SHARED_SECRET` | empty | Same value as the agent's |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty | Google OAuth client (NextAuth) |
+| `NEXTAUTH_SECRET` / `NEXTAUTH_URL` | empty / `http://localhost:3000` in `.env.example` | NextAuth session secret and public URL |
+| `ALLOWED_EMAIL_DOMAIN` | empty (nobody) | Only emails at exactly this domain may sign in |
+
+## Tests
+
+```bash
+cd services/agent && npm test && npx tsc --noEmit
+cd apps/web && npm test && npx tsc --noEmit
+```
+
+## Hosting notes
+
+Localhost with auth off is the default and needs none of this. To host:
+
+1. Set `AUTH_ENABLED=true` for both services, plus `AGENT_SHARED_SECRET`, Google OAuth vars, `NEXTAUTH_SECRET`, `NEXTAUTH_URL`, `ALLOWED_EMAIL_DOMAIN`. Build the web app with `NEXT_PUBLIC_AUTH_ENABLED=true` and `NEXT_PUBLIC_AGENT_WS=wss://<agent host>/ws`.
+2. Set the agent's `ALLOWED_ORIGINS` to the web app's origin and `HOST` to the interface the proxy reaches.
+3. The browser opens the WebSocket directly to the agent, so the reverse proxy must expose `/ws`, and must **not log the query string** (it carries a single-use ticket). HTTP calls go through the Next.js proxy (`/api/agent`).
+4. Terminate TLS at the proxy. `/health` also requires the shared secret when auth is on.
+5. Build/run with `npm run build` and `npm start` in each package. Docker is not supported at the moment (`docker-compose.yml` is stale).
