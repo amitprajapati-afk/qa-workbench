@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Project root is `/Users/apple/Documents/qa-workbench`. The repo is public: never commit `.env`, `projects/*.json`, real URLs, repo paths or secrets. Only `projects.example.json` is committed.
+- Project root is `<repo>`. The repo is public: never commit `.env`, `projects/*.json`, real URLs, repo paths or secrets. Only `projects.example.json` is committed.
 - No Docker required on the Mac. `docker-compose.yml` stays but is not updated in P1.
 - Env `kind` defaults to `production` when unset. Production runs need human approval for mutating steps. `readOnly: true` refuses them.
 - `MAX_CONCURRENT_RUNS` default 3. `DAILY_COST_CAP_USD` default 20. `RUN_TIMEOUT_MS` default 600000. `RUN_RETENTION_DAYS` default 30.
@@ -209,7 +209,7 @@ projects.example.json create  committed examples
   // allowedEmail.ts
   export function isAllowedEmail(email: string | null | undefined, domain: string): boolean
   ```
-- [ ] **Step 1: Write failing tests:** `resolveUser returns devUser when auth disabled`; `returns the x-workbench-user header when enabled and x-workbench-secret matches`; `returns null when enabled and the secret is missing or wrong`; `WsTickets: consume returns the user once, then null`; `ticket expires after 30 s`; `isAllowedEmail accepts user@devxlabs.ai for domain devxlabs.ai, rejects other domains, rejects "x@evil.com.devxlabs.ai.evil.com" style lookalikes, rejects null`.
+- [ ] **Step 1: Write failing tests:** `resolveUser returns devUser when auth disabled`; `returns the x-workbench-user header when enabled and x-workbench-secret matches`; `returns null when enabled and the secret is missing or wrong`; `WsTickets: consume returns the user once, then null`; `ticket expires after 30 s`; `isAllowedEmail accepts user@example.com for domain example.com, rejects other domains, rejects "x@evil.com.example.com.evil.com" style lookalikes, rejects null`.
 - [ ] **Step 2:** FAIL. **Step 3: Implement.** **Step 4:** PASS in both packages.
 - [ ] **Step 5: Agent wiring:** every HTTP route calls `resolveUser` (401 if null) and stores `run.user`; `GET /ws-ticket` issues a ticket; the WS upgrade requires `?ticket=` only when `authEnabled`. Server binds `127.0.0.1` unless `HOST` is set.
 - [ ] **Step 6: Web wiring (only active when `AUTH_ENABLED=true`):** NextAuth Google provider with `signIn` callback using `isAllowedEmail(email, ALLOWED_EMAIL_DOMAIN)`; `middleware.ts` redirects unauthenticated users to sign-in; `/api/agent/[...path]` proxies HTTP to the agent adding `x-workbench-user` (session email) and `x-workbench-secret`; `useWorkbench` uses the proxy plus a ticket from `/api/agent/ws-ticket` when `NEXT_PUBLIC_AUTH_ENABLED=true`, otherwise today's direct URLs. Document `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `NEXTAUTH_SECRET`, `ALLOWED_EMAIL_DOMAIN`, `AGENT_SHARED_SECRET` in `.env.example`. **Step 7:** `npx tsc --noEmit` and `npm run build` in `apps/web` pass with auth disabled. **Step 8: Commit.**

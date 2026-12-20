@@ -12,13 +12,13 @@ describe("resolveUser", () => {
     expect(resolveUser({ "x-workbench-user": "evil@x.com", "x-workbench-secret": "s3cret-value" }, off)).toBe("dev");
   });
   it("returns the x-workbench-user header when enabled and x-workbench-secret matches", () => {
-    expect(resolveUser({ "x-workbench-user": "a@devxlabs.ai", "x-workbench-secret": "s3cret-value" }, on)).toBe("a@devxlabs.ai");
+    expect(resolveUser({ "x-workbench-user": "a@example.com", "x-workbench-secret": "s3cret-value" }, on)).toBe("a@example.com");
   });
   it("returns null when enabled and the secret is missing or wrong", () => {
-    expect(resolveUser({ "x-workbench-user": "a@devxlabs.ai" }, on)).toBeNull();
-    expect(resolveUser({ "x-workbench-user": "a@devxlabs.ai", "x-workbench-secret": "wrong" }, on)).toBeNull();
-    expect(resolveUser({ "x-workbench-user": "a@devxlabs.ai", "x-workbench-secret": "s3cret-value-longer" }, on)).toBeNull();
-    expect(resolveUser({ "x-workbench-user": "a@devxlabs.ai", "x-workbench-secret": ["s3cret-value"] }, on)).toBeNull();
+    expect(resolveUser({ "x-workbench-user": "a@example.com" }, on)).toBeNull();
+    expect(resolveUser({ "x-workbench-user": "a@example.com", "x-workbench-secret": "wrong" }, on)).toBeNull();
+    expect(resolveUser({ "x-workbench-user": "a@example.com", "x-workbench-secret": "s3cret-value-longer" }, on)).toBeNull();
+    expect(resolveUser({ "x-workbench-user": "a@example.com", "x-workbench-secret": ["s3cret-value"] }, on)).toBeNull();
   });
   it("returns null when enabled and the user header is missing or empty", () => {
     expect(resolveUser({ "x-workbench-secret": "s3cret-value" }, on)).toBeNull();
@@ -34,16 +34,16 @@ describe("resolveUser", () => {
 describe("WsTickets", () => {
   it("consume returns the user once, then null", () => {
     const t = new WsTickets();
-    const id = t.issue("a@devxlabs.ai", 1000);
-    expect(t.consume(id, 1001)).toBe("a@devxlabs.ai");
+    const id = t.issue("a@example.com", 1000);
+    expect(t.consume(id, 1001)).toBe("a@example.com");
     expect(t.consume(id, 1002)).toBeNull();
   });
   it("ticket expires after 30 s", () => {
     const t = new WsTickets();
-    const id = t.issue("a@devxlabs.ai", 1000);
+    const id = t.issue("a@example.com", 1000);
     expect(t.consume(id, 1000 + 30_001)).toBeNull();
-    const id2 = t.issue("a@devxlabs.ai", 1000);
-    expect(t.consume(id2, 1000 + 30_000)).toBe("a@devxlabs.ai");
+    const id2 = t.issue("a@example.com", 1000);
+    expect(t.consume(id2, 1000 + 30_000)).toBe("a@example.com");
   });
   it("unknown tickets are rejected and tickets are unguessable and unique", () => {
     const t = new WsTickets();

@@ -7,7 +7,7 @@ Date: 2026-12-20 · Status: draft for approval
 DevX AI Labs QA (13 people) want a KaneAI-style bench they use every day: type a test in plain
 English, watch Claude run it in a real browser, keep the result as a saved, rerunnable test, and
 export it as a Playwright spec. Targets are *anything with a web UI* — e-commerce storefronts, AI
-agent/chat UIs, internal tools — not a fixed client list. It starts on Amit's Mac and moves to a
+agent/chat UIs, internal tools — not a fixed client list. It starts on the operator's Mac and moves to a
 hosted server once it has run successfully.
 
 ## Goals

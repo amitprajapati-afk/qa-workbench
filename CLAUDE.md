@@ -10,7 +10,7 @@ a specific client is hardcoded anywhere.
 
 ## Public repo — hard rule
 
-This repo is PUBLIC. Never commit `.env`, `projects/*.json` (git-ignored), real client URLs/domains,
+This repo is PUBLIC. Never commit `.env`, anything under `projects/` (git-ignored except `.gitkeep`), real client URLs/domains,
 local repo paths, storage-state files, or any secret. Use `example.com` in examples. Only
 `projects.example.json` and `.env.example` are committed.
 
@@ -21,17 +21,26 @@ apps/web            Next.js 15 + Tailwind. One screen: live browser view, step t
                     (project/env picker or ad-hoc URL), banners, Approve/Reject. Optional Google sign-in.
 services/agent      Node/TS. HTTP + WS on :4000 (binds 127.0.0.1 unless HOST is set).
 runs/               Per-run JSON + cost-YYYY-MM-DD.json ledger (git-ignored). No test-content DB.
-projects/           <name>.json project configs (git-ignored) + .auth/ storage-state files.
+projects/           <name>.json project configs + .auth/ storage-state files (all git-ignored).
 ```
 
 Inside `services/agent/src`:
 
 - `app.ts` — `createServer(deps)` factory: routes (`POST /runs`, `POST /runs/:id/stop`,
   `POST /runs/:id/steps/:i/approve|reject`, `GET /runs`, `GET /projects`, `GET /ws-ticket`, `GET /health`)
-  and the WS at `/ws`. `server.ts` is the thin entrypoint that reads env and wires real dependencies.
+  and the WS at `/ws`. `server.ts` is the thin entrypoint: it loads the root `.env` (real env vars win), resolves
+  `runs/` and `projects/` from the **repo root** via `paths.ts` (never the cwd; `RUNS_DIR`/`PROJECTS_DIR` override),
+  logs the dirs + project count (warns when zero), and wires real dependencies. `GET /projects` returns
+  `{projects, errors}`: one bad file does not hide the others (generic error, detail only in the server log).
 - `agent.ts` — Claude Agent SDK loop. Playwright MCP drives the browser over CDP; an in-process MCP
   server (`workbench`) exposes `report_plan`, `report_step`, `fill_secret` so progress is structured
-  (the UI never parses prose). `maxTurns` 80, per-run timeout `RUN_TIMEOUT_MS`.
+  (the UI never parses prose). `maxTurns` 80, per-run timeout `RUN_TIMEOUT_MS`. Session options are built in
+  `agentOptions.ts`: `settingSources: []`, `strictMcpConfig`, no plugins/skills/agents (the operator's
+  personal Claude Code config must never load: its hooks would see unredacted tool output), `permissionMode:
+  "dontAsk"`, model from `AGENT_MODEL` (default `claude-sonnet-5-5`), pinned local `@playwright/mcp` with a
+  minimal env (`PATH`, `HOME`). The first SDK `system`/`init` message is logged server-side (tools, MCP
+  servers, plugins, permission mode, model): check it on the live smoke run. `finalStatus.ts`: a run passes
+  only if there is a plan and every step is passed/skipped.
 - `browser/provider.ts` — `BrowserProvider.acquire(runId, {storageState?})` → `{cdpEndpoint, release()}`.
   `LocalChromiumProvider` launches **one Chromium per run** (free port, own temp profile, killed on
   end/abort). Mock-keychain flags are already applied (no macOS keychain prompts). Swap the provider
@@ -43,9 +52,9 @@ Inside `services/agent/src`:
 - Production guard (`projects.ts`, `approvals.ts`, `stepGuard.ts`, `toolPolicy.ts`): each env has
   `kind` (`test`|`production`, **default `production`**) and `readOnly`. The plan marks data-changing
   steps `mutating: true`. On production they pause (`awaiting_approval`) until a human approves in the UI
-  (15 min gate); on `readOnly` they fail with "refused". A reject/refuse halts the run. Enforcement is not
+  (gate = min(15 min, `RUN_TIMEOUT_MS` − 60 s), floor 30 s, so it expires before the run timeout); on `readOnly` they fail with "refused". A reject/refuse, or a step the model itself reports failed, halts the run; the approver's identity is recorded in the step note. Enforcement is not
   prompt-only: SDK options use `tools: []` (no built-ins) plus a catch-all PreToolUse hook that denies
-  everything except `mcp__workbench__*` / `mcp__playwright__*` and applies the step guard (a step must
+  everything except the three `mcp__workbench__*` tools and an explicit list of 13 `mcp__playwright__browser_*` tools (`toolPolicy.ts`; unknown Playwright tools are denied; the hooks fail closed) and applies the step guard (a step must
   be `running` before browser actions on production/readOnly envs). Known limit: a mutating step the
   model fails to flag is undetectable.
 - Redaction (`redact.ts`, `sinks.ts`, `toolPolicy.ts`): secrets (values of env vars named in the
@@ -57,6 +66,8 @@ Inside `services/agent/src`:
   `X-Workbench-User`; the browser WS uses a single-use 30 s ticket from `/ws-ticket`; browser origins must be
   in `ALLOWED_ORIGINS` (empty = all rejected). The agent refuses to start with auth on and no
   `AGENT_SHARED_SECRET`. Sign-in is Google via NextAuth, restricted to `ALLOWED_EMAIL_DOMAIN`.
+- Persistence (`persistQueue.ts`): run files are written per run in order (tmp file + rename); a failed write
+  is logged, never thrown.
 - `retention.ts` — on start, deletes `runs/<id>.json` older than `RUN_RETENTION_DAYS` (never `cost-*`).
   `storageState.ts` / `recordLogin.ts` — storage-state resolution (must stay inside `projects/`) and the
   `npm run record-login` helper. `screencast.ts` — second CDP session, JPEG frames → WS.
@@ -76,7 +87,8 @@ file) → value and fills it over CDP. `GET /projects` exposes only names, kinds
   hand-written CSS/XPath.
 - The agent stops at the first failed step; it does not improvise recovery.
 - **Event protocol** lives in `services/agent/src/types.ts` and is mirrored in
-  `apps/web/lib/useWorkbench.ts`. Change both together.
+  `apps/web/lib/useWorkbench.ts`. Change both together. UI state is the pure `reduceEvent` in
+  `apps/web/lib/runState.ts`: every run-scoped event is filtered by `runId === myRunId`.
 - UI stays on the tokens in `tailwind.config.ts` (chassis / panel / paper / amber / pass / fail); the step
   tape is the one expressive element. No localStorage for run state; the agent service is the source of truth.
 - Existing skills (`playwright-test-generator`, `api-test-forge`, ...) are to be wired in as sub-agents,
@@ -104,17 +116,15 @@ cd services/agent && npm i && npm run browsers && npm run dev
 cd apps/web && npm i && npm run dev      # open http://localhost:3000
 ```
 
-See `README.md` for project config, env vars and hosting. Docker is not supported right now
-(`docker-compose.yml` and `services/browser` predate the provider and are stale).
+See `README.md` for project config, env vars and hosting. No Docker setup yet.
 
 ## Known gaps / deferred
 
 - Screenshots and image blocks cannot be redacted (pixels); redaction is exact-substring only (escaped or
   URL-encoded forms are missed).
-- One malformed project file makes `GET /projects` fail for everyone (the error names the file).
-- Ad-hoc URLs containing `user:pass@` are accepted and would be shown/persisted unredacted — don't use them.
 - A mutating step the model doesn't flag cannot be caught by the guard; use `readOnly` + review on production.
-- The 10-minute run timeout keeps ticking during an approval wait (gate default is 15 min); a late approver can lose the run.
+- The run timeout keeps ticking during an approval wait; the gate timeout is derived to stay below it.
+- The UI shows only the run started in that tab (other users' runs appear read-only under "Active runs"); a reloaded tab does not re-adopt its run.
 - Hosted mode needs `ALLOWED_ORIGINS` (agent) and `NEXT_PUBLIC_AGENT_WS` / `NEXT_PUBLIC_AUTH_ENABLED`
   (web, **build time**); the web UI cannot show the target host in the project dropdown.
 - With auth off, only `localhost:4000` / `127.0.0.1:4000` Hosts work (no `[::1]`, LAN IP or trailing-dot host).
