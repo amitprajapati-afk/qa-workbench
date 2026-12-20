@@ -8,6 +8,7 @@ import { ApprovalGate } from "./approvals.js";
 import { Screencast } from "./screencast.js";
 import { CostLedger, CapExceededError, capReachedMessage } from "./cost.js";
 import { envNumber } from "./env.js";
+import { WsTickets, corsHeaders, listenHost, loadIdentityConfig, resolveUser } from "./identity.js";
 import { cleanupRuns } from "./retention.js";
 import { collectSecrets } from "./redact.js";
 import { listRunsRedacted, persistRun, safeEvent } from "./sinks.js";
@@ -25,6 +26,8 @@ const clients = new Set<WebSocket>();
 const runs = new Map<string, Run>();
 const aborts = new Map<string, AbortController>();
 const gate = new ApprovalGate();
+const identity = loadIdentityConfig(process.env); // throws (refuses to start) if auth is on without a secret
+const tickets = new WsTickets();
 
 /**
  * Secret values per run, collected once. Kept for as long as the run stays in `runs` (which is
@@ -167,7 +170,7 @@ async function executeRun(run: Run, project: Project | undefined, env: EnvConfig
   }
 }
 
-async function startRun(req: RunRequest): Promise<Run> {
+async function startRun(req: RunRequest, user: string): Promise<Run> {
   if (shuttingDown) throw new ShuttingDownError("shutting down");
   await ledger.assertUnderCap();
   const { project, envName, env } = await resolveRequest(req);
@@ -178,7 +181,7 @@ async function startRun(req: RunRequest): Promise<Run> {
     envKind: env.kind,
     readOnly: env.readOnly,
     url: env.baseURL,
-    user: process.env.DEV_USER ?? "dev",
+    user,
     prompt: req.prompt,
     status: "queued",
     steps: [],
@@ -210,10 +213,11 @@ process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 
 const server = http.createServer(async (req, res) => {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "content-type");
-  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  for (const [k, v] of Object.entries(corsHeaders(req.headers.origin, identity))) res.setHeader(k, v);
   if (req.method === "OPTIONS") return res.writeHead(204).end();
+
+  const user = resolveUser(req.headers, identity);
+  if (!user) return json(res, 401, { error: "unauthorized" });
 
   if (req.method === "POST" && req.url === "/runs") {
     let body = "";
@@ -226,7 +230,7 @@ const server = http.createServer(async (req, res) => {
         project: parsed.project,
         url: parsed.url,
         env: parsed.env,
-      });
+      }, user);
       return json(res, 201, run);
     } catch (err) {
       if (err instanceof ShuttingDownError) return json(res, 503, { error: err.message });
@@ -247,12 +251,16 @@ const server = http.createServer(async (req, res) => {
   if (decide) {
     const [, id, rawIndex, action] = decide;
     if (!/^[1-9]\d*$/.test(rawIndex)) return json(res, 400, { error: "invalid step index" });
-    const ok = gate.resolve(id, Number(rawIndex), action === "approve" ? "approved" : "rejected");
+    const ok = gate.resolve(id, Number(rawIndex), action === "approve" ? "approved" : "rejected", user);
     return ok ? json(res, 200, { ok: true }) : json(res, 404, { error: "no pending approval" });
   }
 
   if (req.method === "GET" && req.url === "/runs") {
     return json(res, 200, listRunsRedacted(runs.values(), secretsFor));
+  }
+
+  if (req.method === "GET" && req.url === "/ws-ticket") {
+    return json(res, 200, { ticket: tickets.issue(user) });
   }
 
   if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true });
@@ -265,7 +273,16 @@ function json(res: http.ServerResponse, code: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-const wss = new WebSocketServer({ server, path: "/ws" });
+const wss = new WebSocketServer({
+  server,
+  path: "/ws",
+  // With auth on, the upgrade must carry a single-use ticket issued to an authenticated user.
+  verifyClient: ({ req }, done) => {
+    if (!identity.authEnabled) return done(true);
+    const ticket = new URL(req.url ?? "", "http://x").searchParams.get("ticket");
+    done(!!ticket && tickets.consume(ticket) !== null, 401, "unauthorized");
+  },
+});
 wss.on("connection", (ws) => {
   clients.add(ws);
   ws.on("close", () => clients.delete(ws));
@@ -276,4 +293,7 @@ void cleanupRuns(RUNS_DIR, RUN_RETENTION_DAYS)
   .then((n) => n > 0 && console.log(`retention: deleted ${n} run file(s) older than ${RUN_RETENTION_DAYS} days`))
   .catch((e) => console.error("retention cleanup failed", e));
 
-server.listen(PORT, () => console.log(`agent service on :${PORT}`));
+const HOST = listenHost(process.env);
+server.listen(PORT, HOST, () =>
+  console.log(`agent service on ${HOST}:${PORT} (auth ${identity.authEnabled ? "on" : "off"})`),
+);

@@ -4,6 +4,8 @@ import type { Run, Step, WorkbenchEvent } from "./types.js";
 
 export interface GuardGate {
   request(runId: string, index: number): Promise<Decision>;
+  /** Identity of whoever made the decision, if known. */
+  decidedBy?(runId: string, index: number): string | undefined;
 }
 
 /** Per-run guard state (not persisted). `halted` latches after any refusal/rejection. */
@@ -63,7 +65,7 @@ export async function guardRunningStep(o: {
     emit({ type: "approval.requested", runId: run.id, index: step.index });
     const decision = await gate.request(run.id, step.index);
     setRun("running"); // never leave the run stuck awaiting_approval
-    if (decision === "rejected") return fail("rejected by a reviewer");
+    if (decision === "rejected") return fail(`rejected by ${gate.decidedBy?.(run.id, step.index) ?? "a reviewer"}`);
   }
 
   state.cleared.add(step.index);

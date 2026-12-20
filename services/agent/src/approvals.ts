@@ -18,6 +18,7 @@ interface Pending {
 /** Holds steps waiting for a human decision. Timeout and cancel both resolve as "rejected". */
 export class ApprovalGate {
   private pending = new Map<string, Pending>();
+  private deciders = new Map<string, string>();
 
   constructor(private timeoutMs = 900_000) {}
 
@@ -25,6 +26,7 @@ export class ApprovalGate {
 
   request(runId: string, index: number): Promise<Decision> {
     const key = this.key(runId, index);
+    this.deciders.delete(key);
     this.pending.get(key)?.settle("rejected"); // a re-request supersedes the old one
     return new Promise<Decision>((resolve) => {
       const timer = setTimeout(() => settle("rejected"), this.timeoutMs);
@@ -42,9 +44,19 @@ export class ApprovalGate {
     return this.pending.has(this.key(runId, index));
   }
 
-  resolve(runId: string, index: number, d: Decision): boolean {
-    const p = this.pending.get(this.key(runId, index));
+  /** Who made the decision (read once, right after `request` settles). Undefined for timeout/cancel. */
+  decidedBy(runId: string, index: number): string | undefined {
+    const key = this.key(runId, index);
+    const by = this.deciders.get(key);
+    this.deciders.delete(key);
+    return by;
+  }
+
+  resolve(runId: string, index: number, d: Decision, by?: string): boolean {
+    const key = this.key(runId, index);
+    const p = this.pending.get(key);
     if (!p) return false;
+    if (by) this.deciders.set(key, by);
     p.settle(d);
     return true;
   }

@@ -172,3 +172,13 @@ describe("browserActionAllowed", () => {
     expect(browserActionAllowed([], { ...ctx, envKind: "test", halted: true }).deny).toBe(true);
   });
 });
+
+describe("rejection identity", () => {
+  it("puts the approver's identity in the step note", async () => {
+    const { run, step, emit } = setup({}, { mutating: true });
+    const gate: GuardGate = { request: async () => "rejected", decidedBy: () => "a@devxlabs.ai" };
+    const r = await guardRunningStep({ run, step, gate, emit, state: newGuardState() });
+    expect(r.proceed).toBe(false);
+    expect(step.note).toBe("rejected by a@devxlabs.ai");
+  });
+});

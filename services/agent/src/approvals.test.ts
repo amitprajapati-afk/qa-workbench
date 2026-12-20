@@ -61,3 +61,14 @@ describe("ApprovalGate", () => {
     expect(g.hasPending("r1", 2)).toBe(false);
   });
 });
+
+describe("ApprovalGate decidedBy", () => {
+  it("records who decided, readable once after the decision", async () => {
+    const g = new ApprovalGate();
+    const p = g.request("r9", 1);
+    g.resolve("r9", 1, "rejected", "a@devxlabs.ai");
+    await p;
+    expect(g.decidedBy("r9", 1)).toBe("a@devxlabs.ai");
+    expect(g.decidedBy("r9", 1)).toBeUndefined();
+  });
+});
