@@ -99,6 +99,18 @@ before the next starts.
 - Project config files git-ignored; example file committed.
 - First verification target: a public demo site (e.g. saucedemo.com), not a client site.
 
+## Production safety (user decision: production sites are in scope)
+
+- Each env in a project has `kind`: `test` | `production` (default `production` when unset, so
+  forgetting is the safe direction) and an optional `readOnly` flag.
+- On `production` envs the agent must pause and ask a human to approve before any step that changes
+  data (checkout/payment, delete, submit forms that send email or create records, account changes).
+  The plan marks such steps `mutating: true`; the run pauses at them until a user approves in the UI.
+- `readOnly: true` envs refuse mutating steps outright (the step fails with a clear reason).
+- Production runs show a visible banner and are tagged in run history.
+- Payment steps never use real cards; the agent stops at the payment screen unless the project
+  provides a test-payment fixture.
+
 ## Reviewer questions, settled (builder's calls, marked as such)
 
 - **Rerun = deterministic.** A saved test is an exported Playwright spec; "Run" executes that spec
