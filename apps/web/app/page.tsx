@@ -4,19 +4,19 @@ import { BrowserView } from "@/components/BrowserView";
 import { Composer } from "@/components/Composer";
 import { StepTape } from "@/components/StepTape";
 import { banners, costLabel, queueLabel } from "@/lib/runView";
-import { useWorkbench } from "@/lib/useWorkbench";
+import { useWorkbench, type Run } from "@/lib/useWorkbench";
 
 export default function Page() {
   const {
-    run, frame, log, connected, busy, queuePosition, costUsd, pendingApproval,
-    projects, projectsError, start, stop, approve, reject,
+    run, frame, log, connected, busy, queuePosition, pendingApproval, otherRuns,
+    projects, projectsError, projectFileErrors, start, stop, approve, reject,
   } = useWorkbench();
   const bars = banners(run);
   const queued = run ? queueLabel(run.status, queuePosition) : "";
-  const cost = costLabel(run?.costUsd ?? (costUsd || undefined), run?.costEstimated);
+  const cost = costLabel(run?.costUsd, run?.costEstimated);
 
   return (
-    <main className="grid h-screen grid-rows-[auto_auto_1fr_auto] gap-3 p-3">
+    <main className="grid h-screen grid-rows-[auto_auto_1fr_auto_auto] gap-3 p-3">
       <header className="flex items-baseline gap-4 px-1">
         <h1 className="text-lg font-medium">QA Workbench</h1>
         <span className="text-sm text-dim">
@@ -57,8 +57,34 @@ export default function Page() {
         <StepTape run={run} pendingApproval={pendingApproval} onApprove={approve} onReject={reject} />
       </section>
 
+      <div className="space-y-1 empty:hidden">
+        <OtherRuns runs={otherRuns} />
+        {projectFileErrors.length > 0 && (
+          <p className="px-1 text-xs text-dim">
+            {projectFileErrors.length} project file{projectFileErrors.length === 1 ? "" : "s"} could not be loaded
+            ({projectFileErrors.map((e) => e.file).join(", ")}); see the agent log.
+          </p>
+        )}
+      </div>
+
       <Composer busy={busy} projects={projects} projectsError={projectsError} onStart={start} onStop={stop} />
     </main>
+  );
+}
+
+function OtherRuns({ runs }: { runs: Run[] }) {
+  if (runs.length === 0) return null;
+  return (
+    <div className="rounded-lg border border-seam bg-panel px-3 py-2 text-xs text-dim">
+      <p className="mb-1 font-medium">Active runs (read-only)</p>
+      <ul>
+        {runs.map((r) => (
+          <li key={r.id} className="truncate">
+            {r.user} · {r.project} / {r.env} · {r.status.replace("_", " ")}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

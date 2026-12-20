@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorFromResponse } from "./runView";
+import { adoptRun, hydrateOthers, initialState, isBusy, isStaleDecision404, reduceEvent, stopTarget, syncMine, type WorkbenchState } from "./runState";
 
 export type StepStatus =
   | "pending"
@@ -49,7 +50,7 @@ export interface LogLine {
   body: string;
 }
 
-type Event =
+export type WorkbenchEvent =
   | { type: "run.created"; run: Run }
   | { type: "run.status"; runId: string; status: RunStatus; error?: string }
   | { type: "plan"; runId: string; steps: Step[] }
@@ -77,6 +78,11 @@ async function wsUrl(): Promise<string> {
   return `${WS}?ticket=${encodeURIComponent(ticket)}`;
 }
 
+export interface ProjectFileError {
+  file: string;
+  message: string;
+}
+
 export interface ProjectInfo {
   name: string;
   envs: { name: string; kind: "test" | "production"; readOnly: boolean }[];
@@ -85,24 +91,29 @@ export interface ProjectInfo {
 export function useWorkbench() {
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [projectsError, setProjectsError] = useState<string | null>(null);
-  const [run, setRun] = useState<Run | null>(null);
-  const [frame, setFrame] = useState<string | null>(null);
-  const [log, setLog] = useState<LogLine[]>([]);
-  const [queuePosition, setQueuePosition] = useState<number | null>(null);
-  const [costUsd, setCostUsd] = useState(0);
-  const [pendingApproval, setPendingApproval] = useState<number | null>(null);
+  const [projectFileErrors, setProjectFileErrors] = useState<ProjectFileError[]>([]);
+  const [state, setState] = useState<WorkbenchState>(initialState);
   const [connected, setConnected] = useState(false);
   const socket = useRef<WebSocket | null>(null);
+  // The run THIS tab started. A ref so the socket handler always sees the current value.
+  const myRunId = useRef<string | null>(null);
+  const decided = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let alive = true;
     fetch(`${HTTP}/projects`)
       .then(async (res) => {
         if (!res.ok) throw new Error(await errorFromResponse(res));
-        const body = (await res.json()) as { projects: ProjectInfo[] };
-        if (alive) setProjects(body.projects);
+        const body = (await res.json()) as { projects: ProjectInfo[]; errors?: ProjectFileError[] };
+        if (!alive) return;
+        setProjects(body.projects);
+        setProjectFileErrors(body.errors ?? []);
       })
       .catch((e) => alive && setProjectsError(e instanceof Error ? e.message : String(e)));
+    fetch(`${HTTP}/runs`)
+      .then(async (res) => (res.ok ? ((await res.json()) as Run[]) : []))
+      .then((runs) => alive && setState((s) => hydrateOthers(s, runs, myRunId.current)))
+      .catch(() => {});
     let retry = 0;
     const connect = async () => {
       let url: string;
@@ -124,57 +135,8 @@ export function useWorkbench() {
         if (alive) setTimeout(connect, Math.min(8000, 500 * 2 ** retry++));
       };
       ws.onmessage = (m) => {
-        const e = JSON.parse(m.data) as Event;
-        switch (e.type) {
-          case "run.created":
-            setRun(e.run);
-            setFrame(null);
-            setLog([]);
-            setQueuePosition(null);
-            setCostUsd(0);
-            setPendingApproval(null);
-            break;
-          case "run.queued":
-            setQueuePosition(e.position);
-            break;
-          case "run.cost":
-            setCostUsd(e.costUsd);
-            setRun((r) => (r && r.id === e.runId ? { ...r, costUsd: e.costUsd } : r));
-            break;
-          case "approval.requested":
-            setPendingApproval(e.index);
-            break;
-          case "run.status":
-            if (e.status !== "queued") setQueuePosition(null);
-            if (e.status !== "awaiting_approval") setPendingApproval(null);
-            setRun((r) => (r && r.id === e.runId ? { ...r, status: e.status, error: e.error } : r));
-            break;
-          case "plan":
-            setRun((r) => (r && r.id === e.runId ? { ...r, steps: e.steps, status: "running" } : r));
-            break;
-          case "step":
-            setRun((r) =>
-              r && r.id === e.runId
-                ? { ...r, steps: r.steps.map((s) => (s.index === e.step.index ? e.step : s)) }
-                : r,
-            );
-            break;
-          case "frame":
-            setFrame(e.data);
-            break;
-          case "agent.text":
-            setLog((l) => [...l, { at: Date.now(), kind: "text", body: e.text }]);
-            break;
-          case "agent.tool":
-            setLog((l) => [
-              ...l,
-              { at: Date.now(), kind: "tool", body: `${e.name} ${compact(e.input)}` },
-            ]);
-            break;
-          case "log":
-            setLog((l) => [...l, { at: Date.now(), kind: "log", body: e.message }]);
-            break;
-        }
+        const e = JSON.parse(m.data) as WorkbenchEvent;
+        setState((s) => reduceEvent(s, e, myRunId.current));
       };
     };
     void connect();
@@ -192,41 +154,58 @@ export function useWorkbench() {
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error(await errorFromResponse(res));
+    // The 201 body is the run this tab owns. The WS run.created may already have been dropped
+    // (it can arrive before this response), so adopt from the body.
+    const run = (await res.json()) as Run;
+    myRunId.current = run.id;
+    setState((s) => adoptRun(s, run));
+    fetch(`${HTTP}/runs`)
+      .then(async (r) => (r.ok ? ((await r.json()) as Run[]) : []))
+      .then((runs) => setState((s) => syncMine(s, runs, myRunId.current)))
+      .catch(() => {});
   }, []);
 
+  const runId = state.run?.id ?? null;
   const decide = useCallback(
     async (index: number, action: "approve" | "reject") => {
-      if (!run) return;
-      const res = await fetch(`${HTTP}/runs/${run.id}/steps/${index}/${action}`, {
+      if (!runId || runId !== myRunId.current) return;
+      const key = `${runId}:${index}`;
+      const res = await fetch(`${HTTP}/runs/${runId}/steps/${index}/${action}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: "{}",
       });
-      if (!res.ok) throw new Error(await errorFromResponse(res));
+      if (res.ok) {
+        decided.current.add(key);
+        return;
+      }
+      if (isStaleDecision404(res.status, key, decided.current)) return;
+      throw new Error(await errorFromResponse(res));
     },
-    [run],
+    [runId],
   );
   const approve = useCallback((index: number) => decide(index, "approve"), [decide]);
   const reject = useCallback((index: number) => decide(index, "reject"), [decide]);
 
   const stop = useCallback(async () => {
-    if (!run) return;
-    await fetch(`${HTTP}/runs/${run.id}/stop`, {
+    const id = stopTarget(myRunId.current, state.run);
+    if (!id) return;
+    await fetch(`${HTTP}/runs/${id}/stop`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{}",
     });
-  }, [run]);
+  }, [state.run]);
 
-  const busy =
-    !!run && !["passed", "failed", "error"].includes(run.status);
   return {
-    run, frame, log, connected, queuePosition, costUsd, pendingApproval, busy,
-    projects, projectsError, start, stop, approve, reject,
+    run: state.run,
+    frame: state.frame,
+    log: state.log,
+    queuePosition: state.queuePosition,
+    pendingApproval: state.pendingApproval,
+    otherRuns: state.others,
+    connected,
+    busy: isBusy(state.run),
+    projects, projectsError, projectFileErrors, start, stop, approve, reject,
   };
-}
-
-function compact(v: unknown) {
-  const s = JSON.stringify(v ?? {});
-  return s.length > 140 ? s.slice(0, 137) + "..." : s;
 }

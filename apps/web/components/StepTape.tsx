@@ -28,12 +28,17 @@ export function StepTape({
   onReject?: (index: number) => Promise<void>;
 }) {
   const [decideError, setDecideError] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState(false); // both buttons are disabled while a decision is in flight
   const decide = async (fn: ((i: number) => Promise<void>) | undefined, index: number) => {
+    if (deciding) return;
+    setDeciding(true);
     setDecideError(null);
     try {
       await fn?.(index);
     } catch (e) {
       setDecideError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeciding(false);
     }
   };
   return (
@@ -59,13 +64,15 @@ export function StepTape({
                 <div className="mt-1 flex items-center gap-2">
                   <button
                     onClick={() => decide(onApprove, s.index)}
-                    className="rounded-md bg-amber px-3 py-0.5 text-sm font-medium text-ink hover:brightness-110"
+                    disabled={deciding}
+                    className="rounded-md bg-amber px-3 py-0.5 text-sm font-medium text-ink hover:brightness-110 disabled:opacity-50"
                   >
                     Approve
                   </button>
                   <button
                     onClick={() => decide(onReject, s.index)}
-                    className="rounded-md border border-fail px-3 py-0.5 text-sm text-fail hover:bg-fail/10"
+                    disabled={deciding}
+                    className="rounded-md border border-fail px-3 py-0.5 text-sm text-fail hover:bg-fail/10 disabled:opacity-50"
                   >
                     Reject
                   </button>

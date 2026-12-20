@@ -1,6 +1,6 @@
 import type { NextAuthOptions } from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
-import { isAllowedEmail } from "./allowedEmail";
+import { isAllowedSignIn } from "./allowedEmail";
 
 /** Server-side switch. Everything auth-related is a no-op unless this is exactly "true". */
 export const authEnabled = () => process.env.AUTH_ENABLED === "true";
@@ -17,9 +17,7 @@ export const authOptions: NextAuthOptions = {
   debug: false, // never log tokens
   callbacks: {
     async signIn({ user, profile }) {
-      const verified = (profile as { email_verified?: boolean } | undefined)?.email_verified;
-      if (verified === false) return false;
-      return isAllowedEmail(user.email, process.env.ALLOWED_EMAIL_DOMAIN ?? "");
+      return isAllowedSignIn(user, profile as { email_verified?: unknown; hd?: unknown } | undefined, process.env.ALLOWED_EMAIL_DOMAIN ?? "");
     },
   },
 };

@@ -12,3 +12,19 @@ export function isAllowedEmail(email: string | null | undefined, domain: string)
   const [local, host] = parts;
   return local.length > 0 && host === allowed;
 }
+
+/**
+ * Full sign-in decision from the Google profile: the email must be verified (`=== true`, so a
+ * missing claim fails), at the allowed domain, and, when ALLOWED_EMAIL_DOMAIN is set, the Google
+ * Workspace hosted-domain claim (`hd`) must equal it too.
+ */
+export function isAllowedSignIn(
+  user: { email?: string | null } | undefined,
+  profile: { email_verified?: unknown; hd?: unknown } | undefined,
+  domain: string,
+): boolean {
+  if (profile?.email_verified !== true) return false;
+  if (!isAllowedEmail(user?.email, domain)) return false;
+  const allowed = domain.trim().toLowerCase();
+  return typeof profile.hd === "string" && profile.hd.trim().toLowerCase() === allowed;
+}
