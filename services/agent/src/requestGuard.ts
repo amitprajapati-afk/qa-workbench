@@ -9,13 +9,21 @@ interface Common {
   authEnabled: boolean;
   port: number;
   devOrigins: readonly string[];
+  /** Auth on: browser origins allowed to call us / open the WS (ALLOWED_ORIGINS). Empty = none. */
+  allowedOrigins?: readonly string[];
 }
 
-function originAndHost({ headers, authEnabled, port, devOrigins }: Common): Rejection | null {
+/** Parses ALLOWED_ORIGINS: comma-separated, trimmed, empty entries dropped, exact match later. */
+export const parseAllowedOrigins = (raw: string | undefined): string[] =>
+  (raw ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+
+function originAndHost({ headers, authEnabled, port, devOrigins, allowedOrigins = [] }: Common): Rejection | null {
   const origin = headers.origin;
-  // Auth on: only the server-side proxy talks to us and it sends no Origin, so any Origin is foreign.
+  // Absent Origin = non-browser (the server-side proxy, curl). A browser Origin must be allow-listed:
+  // dev origins with auth off, ALLOWED_ORIGINS with auth on (the hosted UI opens the WS directly).
   if (origin !== undefined) {
-    const allowed = !authEnabled && typeof origin === "string" && devOrigins.includes(origin);
+    const list = authEnabled ? allowedOrigins : devOrigins;
+    const allowed = typeof origin === "string" && list.includes(origin);
     if (!allowed) return { status: 403, error: "forbidden origin" };
   }
   // Auth off: only loopback hostnames, defeating DNS rebinding.

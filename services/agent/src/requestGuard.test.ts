@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkHttp, checkUpgrade, parseJsonBody } from "./requestGuard.js";
+import { checkHttp, checkUpgrade, parseAllowedOrigins, parseJsonBody } from "./requestGuard.js";
 
 const devOrigins = ["http://localhost:3000", "http://127.0.0.1:3000"];
 const base = { port: 4000, devOrigins };
@@ -55,8 +55,51 @@ describe("checkUpgrade", () => {
   });
   it("rejects bad Host (auth off) and any Origin with auth on", () => {
     expect(checkUpgrade({ headers: { host: "evil.com" }, authEnabled: false, ...base })?.status).toBe(421);
-    expect(checkUpgrade({ headers: { host: "x", origin: "http://localhost:3000" }, authEnabled: true, ...base })?.status).toBe(403);
     expect(checkUpgrade({ headers: { host: "x" }, authEnabled: true, ...base })).toBeNull();
+  });
+});
+
+describe("auth on + ALLOWED_ORIGINS", () => {
+  const hosted = "https://workbench.example.com";
+  const on = { authEnabled: true, ...base, allowedOrigins: [hosted] };
+  it("upgrade: allow-listed origin ok, foreign 403, absent ok", () => {
+    expect(checkUpgrade({ headers: { host: "x", origin: hosted }, ...on })).toBeNull();
+    expect(checkUpgrade({ headers: { host: "x", origin: "https://evil.com" }, ...on })?.status).toBe(403);
+    expect(checkUpgrade({ headers: { host: "x" }, ...on })).toBeNull();
+  });
+  it("http: allow-listed origin ok, foreign 403 (dev origins not trusted with auth on)", () => {
+    const j = { "content-type": "application/json" };
+    expect(checkHttp({ method: "POST", headers: { ...j, origin: hosted }, ...on })).toBeNull();
+    expect(checkHttp({ method: "POST", headers: { ...j, origin: "https://evil.com" }, ...on })?.status).toBe(403);
+    expect(checkHttp({ method: "GET", headers: { origin: "http://localhost:3000" }, ...on })?.status).toBe(403);
+  });
+  it("empty/unset list fails closed for every browser Origin", () => {
+    for (const allowedOrigins of [[], undefined]) {
+      const o = { authEnabled: true, ...base, allowedOrigins };
+      expect(checkUpgrade({ headers: { host: "x", origin: hosted }, ...o })?.status).toBe(403);
+      expect(checkHttp({ method: "GET", headers: { origin: hosted }, ...o })?.status).toBe(403);
+      expect(checkUpgrade({ headers: { host: "x" }, ...o })).toBeNull();
+    }
+  });
+});
+
+describe("parseAllowedOrigins", () => {
+  it("trims, drops empties, handles unset", () => {
+    expect(parseAllowedOrigins(" https://a.com , ,https://b.com,, ")).toEqual(["https://a.com", "https://b.com"]);
+    expect(parseAllowedOrigins(undefined)).toEqual([]);
+    expect(parseAllowedOrigins("")).toEqual([]);
+  });
+});
+
+describe("extra probes", () => {
+  it("content-type lookalikes are 415", () => {
+    expect(post(h({ "content-type": "application/jsonx" }))?.status).toBe(415);
+    expect(post(h({ "content-type": "text/plain; application/json" }))?.status).toBe(415);
+  });
+  it("IPv6 and trailing-dot hosts are rejected", () => {
+    const g = (host: string) => checkHttp({ method: "GET", headers: { host }, authEnabled: false, ...base });
+    expect(g("[::1]:4000")?.status).toBe(421);
+    expect(g("localhost.:4000")?.status).toBe(421);
   });
 });
 

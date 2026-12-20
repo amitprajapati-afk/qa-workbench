@@ -8,7 +8,7 @@ import { ApprovalGate } from "./approvals.js";
 import { Screencast } from "./screencast.js";
 import { CostLedger, CapExceededError, capReachedMessage } from "./cost.js";
 import { envNumber } from "./env.js";
-import { checkHttp, checkUpgrade, parseJsonBody } from "./requestGuard.js";
+import { checkHttp, checkUpgrade, parseAllowedOrigins, parseJsonBody } from "./requestGuard.js";
 import { DEV_ORIGINS, WsTickets, corsHeaders, listenHost, loadIdentityConfig, resolveUser } from "./identity.js";
 import { cleanupRuns } from "./retention.js";
 import { collectSecrets } from "./redact.js";
@@ -213,7 +213,7 @@ async function shutdown() {
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 
-const guardOpts = { authEnabled: identity.authEnabled, port: PORT, devOrigins: DEV_ORIGINS };
+const guardOpts = { authEnabled: identity.authEnabled, port: PORT, devOrigins: DEV_ORIGINS, allowedOrigins: parseAllowedOrigins(process.env.ALLOWED_ORIGINS) };
 
 const server = http.createServer(async (req, res) => {
   try {
