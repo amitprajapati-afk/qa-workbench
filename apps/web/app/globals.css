@@ -1,0 +1,44 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html, body {
+  height: 100%;
+}
+
+body {
+  @apply bg-chassis text-paper antialiased;
+}
+
+/* Chart-recorder paper: faint horizontal ruling behind the step tape. */
+.tape {
+  background-color: theme("colors.paper");
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 27px,
+    rgba(20, 25, 30, 0.08) 27px,
+    rgba(20, 25, 30, 0.08) 28px
+  );
+}
+
+/* Steady amber pulse only while a step is running; respects reduced motion. */
+@keyframes trace {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.running-dot {
+  animation: trace 1.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .running-dot { animation: none; }
+}
+
+:focus-visible {
+  outline: 2px solid theme("colors.amber");
+  outline-offset: 2px;
+}
