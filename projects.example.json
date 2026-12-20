@@ -1,7 +1,6 @@
 [
   {
     "name": "saucedemo",
-    "repo": "",
     "conventions": "Public demo store. Log in with the credentials below, then test freely.",
     "testIdAttribute": "data-test",
     "credentials": { "SAUCE_USER": "SAUCEDEMO_USER", "SAUCE_PASS": "SAUCEDEMO_PASS" },

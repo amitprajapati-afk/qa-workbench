@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseProject, loadProjects, getProject } from "./projects.js";
+import { parseProject, loadProjects, getProject, publicProjects } from "./projects.js";
 
 let dir: string;
 beforeEach(async () => {
@@ -56,5 +56,43 @@ describe("getProject", () => {
   it("rejects when name field differs from file name", async () => {
     await writeFile(join(dir, "shop.json"), JSON.stringify(sample("other")));
     await expect(getProject(dir, "shop")).rejects.toThrow();
+  });
+});
+
+describe("project loading errors", () => {
+  it("loadProjects propagates non-ENOENT readdir errors", async () => {
+    const f = join(dir, "afile");
+    await writeFile(f, "x");
+    await expect(loadProjects(f)).rejects.toThrow();
+  });
+  it("a malformed project file produces an error naming the file", async () => {
+    await writeFile(join(dir, "bad.json"), "{ nope");
+    await expect(loadProjects(dir)).rejects.toThrow(/bad\.json/);
+    await expect(getProject(dir, "bad")).rejects.toThrow(/bad\.json/);
+  });
+  it("a schema-invalid project file produces an error naming the file", async () => {
+    await writeFile(join(dir, "bad.json"), JSON.stringify({ name: "bad", envs: { prod: {} } }));
+    await expect(getProject(dir, "bad")).rejects.toThrow(/bad\.json/);
+  });
+  it("a missing project keeps its ENOENT code", async () => {
+    await expect(getProject(dir, "ghost")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+describe("publicProjects", () => {
+  it("exposes only name, env names, kind and readOnly", () => {
+    const p = parseProject({
+      name: "shop",
+      repo: "/secret/repo",
+      conventions: "c",
+      credentials: { PASS: "SHOP_PASS" },
+      envs: {
+        prod: { baseURL: "https://x.test", kind: "production", readOnly: true, storageState: ".auth/x.json", testPaymentNote: "n" },
+      },
+    });
+    const out = publicProjects([p]);
+    expect(out).toEqual([{ name: "shop", envs: [{ name: "prod", kind: "production", readOnly: true }] }]);
+    const s = JSON.stringify(out);
+    for (const bad of ["secret", "SHOP_PASS", ".auth", "baseURL", "x.test", "testPaymentNote"]) expect(s).not.toContain(bad);
   });
 });

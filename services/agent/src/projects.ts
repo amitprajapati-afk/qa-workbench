@@ -43,12 +43,18 @@ export function parseProject(raw: unknown): Project {
   return ProjectSchema.parse(raw) as Project;
 }
 
+/**
+ * Loads every `<name>.json` in `dir`. A missing dir yields []; any other failure propagates.
+ * One bad project file makes the whole call throw, with an error naming that file (fail loudly
+ * rather than silently hiding a project).
+ */
 export async function loadProjects(dir: string): Promise<Project[]> {
   let files: string[];
   try {
     files = await readdir(dir);
-  } catch {
-    return [];
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return []; // no projects dir yet is fine
+    throw err;
   }
   const out: Project[] = [];
   for (const f of files.sort()) {
@@ -62,10 +68,30 @@ export async function loadProjects(dir: string): Promise<Project[]> {
 
 export async function getProject(dir: string, name: string): Promise<Project> {
   if (!NAME_RE.test(name)) throw new Error(`invalid project name: ${JSON.stringify(name)}`);
-  const raw = JSON.parse(await readFile(join(dir, `${name}.json`), "utf8"));
-  const project = parseProject(raw);
+  let project: Project;
+  try {
+    const raw = JSON.parse(await readFile(join(dir, `${name}.json`), "utf8"));
+    project = parseProject(raw);
+  } catch (err) {
+    // A missing file keeps its ENOENT error (callers map it to "unknown project").
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") throw err;
+    throw new Error(`${name}.json: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  }
   if (project.name !== name) {
     throw new Error(`project name "${project.name}" does not match file name "${name}.json"`);
   }
   return project;
+}
+
+export interface PublicProject {
+  name: string;
+  envs: { name: string; kind: EnvKind; readOnly: boolean }[];
+}
+
+/** What GET /projects may expose: names, kinds and readOnly only. Never paths, credentials or notes. */
+export function publicProjects(projects: Project[]): PublicProject[] {
+  return projects.map((p) => ({
+    name: p.name,
+    envs: Object.entries(p.envs).map(([name, e]) => ({ name, kind: e.kind, readOnly: e.readOnly })),
+  }));
 }

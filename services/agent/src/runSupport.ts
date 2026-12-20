@@ -87,6 +87,8 @@ export interface LeasedBrowserOpts<C extends Stoppable> {
   signal: AbortSignal;
   leases: Set<BrowserLease>;
   makeCast: (lease: BrowserLease) => C;
+  /** Resolved storageState file to load into the browser before the run (omit = none). */
+  storageState?: string;
   cleanupTimeoutMs: number;
 }
 
@@ -101,7 +103,7 @@ export async function withLeasedBrowser<C extends Stoppable, T>(
   let lease: BrowserLease | undefined;
   let cast: C | undefined;
   try {
-    lease = await abortable(o.provider.acquire(o.runId), o.signal, (late) => {
+    lease = await abortable(o.provider.acquire(o.runId, o.storageState ? { storageState: o.storageState } : undefined), o.signal, (late) => {
       void onceRelease(late).release().catch(() => {});
     });
     lease = onceRelease(lease);
