@@ -1,0 +1,27 @@
+[
+  {
+    "name": "saucedemo",
+    "repo": "",
+    "conventions": "Public demo store. Log in with the credentials below, then test freely.",
+    "testIdAttribute": "data-test",
+    "credentials": { "SAUCE_USER": "SAUCEDEMO_USER", "SAUCE_PASS": "SAUCEDEMO_PASS" },
+    "envs": {
+      "demo": { "baseURL": "https://www.saucedemo.com", "kind": "test", "readOnly": false }
+    }
+  },
+  {
+    "name": "my-store",
+    "conventions": "Example production project. Read-only: observe and report, never submit orders or change data.",
+    "testIdAttribute": "data-testid",
+    "credentials": { "STORE_PASSWORD": "MY_STORE_PASSWORD" },
+    "envs": {
+      "prod": {
+        "baseURL": "https://store.example.com",
+        "kind": "production",
+        "readOnly": true,
+        "storageState": "auth/my-store.json",
+        "testPaymentNote": "Never complete a real payment on production."
+      }
+    }
+  }
+]

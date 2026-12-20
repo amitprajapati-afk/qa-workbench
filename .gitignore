@@ -6,3 +6,6 @@ runs/
 *.log
 .DS_Store
 .superpowers/
+projects/*.json
+!projects/.gitkeep
+exports/
