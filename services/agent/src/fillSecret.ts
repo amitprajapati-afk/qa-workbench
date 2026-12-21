@@ -3,6 +3,7 @@ import type { Project } from "./projects.js";
 import type { Step } from "./types.js";
 import { browserActionAllowed, type HookContext } from "./stepGuard.js";
 import { redact } from "./redact.js";
+import { availableSecretNames } from "./secretsPrompt.js";
 
 /** Minimal slice of playwright's Browser that fill_secret needs (injectable for tests). */
 export interface CdpBrowser {
@@ -44,7 +45,12 @@ export function makeFillSecret(o: {
 
     const varName = o.project?.credentials[secretName];
     if (!o.project) return err("No project is configured for this run, so there are no secrets to fill.");
-    if (!varName) return err(`Unknown secret name "${secretName}" for this project.`);
+    if (!varName) {
+      const names = availableSecretNames(o.project, o.env);
+      return err(
+        `Unknown secret name "${secretName}" for this project. ${names.length ? `Valid secret names: ${names.join(", ")}.` : "No stored secrets are configured."}`,
+      );
+    }
     const value = o.env[varName];
     if (!value) return err(`Secret "${secretName}" is not configured on the server.`);
 

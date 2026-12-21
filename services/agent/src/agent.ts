@@ -13,6 +13,7 @@ import { collectSecrets } from "./redact.js";
 import { makeFillSecret } from "./fillSecret.js";
 import { buildSessionOptions } from "./agentOptions.js";
 import { finalStatus } from "./finalStatus.js";
+import { describeSecrets } from "./secretsPrompt.js";
 
 type Emit = (e: WorkbenchEvent) => void;
 
@@ -62,6 +63,7 @@ Workflow — follow exactly:
    Never ask for, type or guess credentials. To enter a password or other secret, call
    fill_secret with the field label and the secret NAME (never a value); the value is filled
    by the server and you will never see it. Use the same step-running rule as for browser tools.
+   ${describeSecrets(project, process.env)}
 6. If a step fails, report it, then STOP. Do not improvise recovery — a human reviews it.
 7. When all steps pass, finish with a short summary of what was verified.
 

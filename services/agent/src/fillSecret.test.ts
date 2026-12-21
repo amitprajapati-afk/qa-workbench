@@ -69,6 +69,14 @@ describe("fill_secret", () => {
     }
     expect(f.connect).not.toHaveBeenCalled();
   });
+  it("unknown secret error lists valid names only (no env var names or values)", async () => {
+    const f = fake();
+    const r = await make({ connect: f.connect })({ label: "x", secretName: "saucedemo_password" });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("Valid secret names: password.");
+    expect(text(r)).not.toContain("missingvar"); // env var unset -> not valid
+    for (const s of [VALUE, "QA_PASS", "QA_NOPE"]) expect(text(r)).not.toContain(s);
+  });
   it("scrubs the value from a fill failure and still disconnects", async () => {
     const f = fake({ fillError: new Error(`boom ${VALUE}`) });
     const r = await make({ connect: f.connect })({ label: "Password", secretName: "password" });
