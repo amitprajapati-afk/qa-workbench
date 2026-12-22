@@ -18,8 +18,9 @@ export interface GuardState {
 }
 export const newGuardState = (): GuardState => ({ halted: false, cleared: new Set() });
 
-/** A plan can be set exactly once per run. */
-export const canSetPlan = (steps: readonly Step[]) => steps.length === 0;
+/** A plan can be set exactly once per run, and never on a halted run. */
+export const canSetPlan = (steps: readonly Step[], state?: Pick<GuardState, "halted">) =>
+  steps.length === 0 && !state?.halted;
 
 const APPROVED_PREFIX = "approved by ";
 
@@ -34,7 +35,7 @@ export interface GuardResult {
  * and the run is never left in `awaiting_approval`.
  */
 export async function guardRunningStep(o: {
-  run: Pick<Run, "id" | "envKind" | "readOnly" | "status">;
+  run: Pick<Run, "id" | "envKind" | "readOnly" | "status"> & { steps?: readonly Step[] };
   step: Step;
   gate: GuardGate;
   emit: (e: WorkbenchEvent) => void;
@@ -45,6 +46,9 @@ export async function guardRunningStep(o: {
   if (step.status !== "pending" && step.status !== "running") {
     return { proceed: false, message: `step ${step.index} is already ${step.status}` };
   }
+  // Steps run strictly one at a time: the browser guard keys off "exactly one running step".
+  const other = run.steps?.find((s) => s.index !== step.index && s.status === "running");
+  if (other) return { proceed: false, message: `step ${other.index} is still running; report it passed or failed before starting step ${step.index}` };
   const emitStep = () => emit({ type: "step", runId: run.id, step: { ...step } });
   const setRun = (status: Run["status"]) => {
     run.status = status;
@@ -90,7 +94,7 @@ export async function guardRunningStep(o: {
 
 /** Handles every report_step transition. Non-running statuses cannot bypass the approval guard. */
 export async function guardReportStep(o: {
-  run: Pick<Run, "id" | "envKind" | "readOnly" | "status">;
+  run: Pick<Run, "id" | "envKind" | "readOnly" | "status"> & { steps?: readonly Step[] };
   step: Step;
   status: "running" | "passed" | "failed" | "skipped";
   note?: string;

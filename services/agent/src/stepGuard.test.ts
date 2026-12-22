@@ -160,6 +160,10 @@ describe("halting latch and report guard", () => {
     expect(canSetPlan([])).toBe(true);
     expect(canSetPlan([{ index: 1, text: "x", status: "pending" }])).toBe(false);
   });
+  it("canSetPlan: a halted run cannot set a plan, even with no steps", () => {
+    expect(canSetPlan([], { ...newGuardState(), halted: true })).toBe(false);
+    expect(canSetPlan([], newGuardState())).toBe(true);
+  });
 });
 
 describe("browserActionAllowed", () => {
@@ -217,6 +221,31 @@ describe("approval identity (approve path)", () => {
     await guardRunningStep({ run, step, gate, emit, state });
     await guardReportStep({ run, step, status: "passed", note: "order placed", gate, emit, state });
     expect(step.note).toBe("order placed (approved by b@example.com)");
+  });
+});
+
+describe("one running step at a time", () => {
+  it("a second step cannot move to running while another is running", async () => {
+    const a = setup({ envKind: "test" } as Partial<Run>, { status: "running" });
+    const second: Step = { index: 2, text: "next", status: "pending" };
+    a.run.steps = [a.step, second];
+    const state = newGuardState();
+    const r = await guardReportStep({ run: a.run, step: second, status: "running", gate: gateReturning("approved"), emit: a.emit, state });
+    expect(r.proceed).toBe(false);
+    expect(r.message).toMatch(/step 1.*running/);
+    expect(second.status).toBe("pending");
+    expect(state.halted).toBe(false);
+    expect(a.events).toEqual([]);
+  });
+  it("re-reporting the same step as running is still allowed; after it passes the next may start", async () => {
+    const a = setup({ envKind: "test" } as Partial<Run>, { status: "running" });
+    const second: Step = { index: 2, text: "next", status: "pending" };
+    a.run.steps = [a.step, second];
+    const state = newGuardState();
+    const gate = gateReturning("approved");
+    expect((await guardReportStep({ run: a.run, step: a.step, status: "running", gate, emit: a.emit, state })).proceed).toBe(true);
+    await guardReportStep({ run: a.run, step: a.step, status: "passed", gate, emit: a.emit, state });
+    expect((await guardReportStep({ run: a.run, step: second, status: "running", gate, emit: a.emit, state })).proceed).toBe(true);
   });
 });
 

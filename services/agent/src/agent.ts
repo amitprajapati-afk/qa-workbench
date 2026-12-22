@@ -105,7 +105,7 @@ export async function runAgent(
         "Report the full ordered list of test steps before execution begins.",
         { steps: z.array(z.object({ text: z.string().min(1), mutating: z.boolean().optional() })).min(1) },
         async ({ steps: planned }) => {
-          if (guardState.halted || !canSetPlan(steps)) {
+          if (!canSetPlan(steps, guardState)) {
             return {
               content: [{ type: "text" as const, text: "A plan can only be set once per run and re-planning is not allowed. Report the step failed instead." }],
               isError: true,
