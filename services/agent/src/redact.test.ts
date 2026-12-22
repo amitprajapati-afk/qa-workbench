@@ -19,6 +19,35 @@ describe("redact", () => {
   });
 });
 
+describe("short secrets and image fields", () => {
+  it("redact ignores secrets shorter than 4 characters", () => {
+    expect(redact("a1b2 abc 123", ["a", "123", "ab"])).toBe("a1b2 abc 123");
+    expect(redact("pass1234", ["1234"])).toBe("pass[redacted]");
+  });
+  it("collectSecrets drops short values and warns with the NAME only", () => {
+    const warns: string[] = [];
+    const project = { credentials: { SHORT: "SHORT_VAR", LONG: "LONG_VAR" } } as unknown as Project;
+    const out = collectSecrets(project, { SHORT_VAR: "ab1", LONG_VAR: "longer-secret" }, (m) => warns.push(m));
+    expect(out).toEqual(["longer-secret"]);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain("SHORT");
+    expect(warns[0]).not.toContain("ab1");
+  });
+  it("redactDeep leaves screenshot and image/frame data fields untouched", () => {
+    const img = "/9j/4AAQSkZJRgABAQ/hunter2/AAAA";
+    const input = {
+      steps: [{ note: "hunter2", screenshot: img }],
+      content: [{ type: "image", data: img }],
+      frame: { type: "frame", data: img },
+    };
+    const out = redactDeep(input, ["hunter2"]);
+    expect(out.steps[0].screenshot).toBe(img);
+    expect(out.steps[0].note).toBe("[redacted]");
+    expect(out.content[0].data).toBe(img);
+    expect(out.frame.data).toBe(img);
+  });
+});
+
 describe("redactDeep", () => {
   it("covers nested step notes and arrays without mutating the input", () => {
     const input = { steps: [{ note: "typed hunter2 ok", n: 1 }], tags: ["hunter2", 3, null] };
