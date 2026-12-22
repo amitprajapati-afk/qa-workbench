@@ -36,6 +36,8 @@ export interface ServerDeps {
   maxConcurrent?: number;
   runTimeoutMs?: number;
   cleanupTimeoutMs?: number;
+  /** Finished runs kept in memory (and in GET /runs); older ones live on disk only. Default 200. */
+  maxRetainedRuns?: number;
   /** Defaults to approvalTimeoutFor(runTimeoutMs): strictly below the run timeout. */
   approvalTimeoutMs?: number;
   shutdownGraceMs?: number;
@@ -167,11 +169,24 @@ export function createServer(deps: ServerDeps) {
   let shuttingDown = false;
 
   /**
-   * Secret values per run, collected once. Kept for as long as the run stays in `runs` (which is
-   * forever today; delete both together if eviction is ever added) so GET /runs stays redacted.
+   * Secret values per run, collected once. Kept for as long as the run stays in `runs`; evictFinished()
+   * deletes both together so GET /runs stays redacted.
    */
   const runSecrets = new Map<string, string[]>();
   const secretsFor = (id: string) => runSecrets.get(id) ?? [];
+
+  const maxRetainedRuns = deps.maxRetainedRuns ?? 200;
+  /** Bounded memory: drop the oldest FINISHED runs beyond the limit (their files stay on disk). */
+  function evictFinished() {
+    const finished = [...runs.values()].filter((r) => isTerminal(r.status) && !aborts.has(r.id)); // aborts.has: its final write is still pending
+    const excess = finished.length - maxRetainedRuns;
+    if (excess <= 0) return;
+    finished.sort((a, b) => a.createdAt - b.createdAt);
+    for (const r of finished.slice(0, excess)) {
+      runs.delete(r.id);
+      runSecrets.delete(r.id);
+    }
+  }
 
   function broadcast(e: WorkbenchEvent) {
     const payload = JSON.stringify(safeEvent(e, secretsFor(e.type === "run.created" ? e.run.id : e.runId)));
@@ -279,6 +294,7 @@ export function createServer(deps: ServerDeps) {
     } finally {
       await persist(run); // waits for the run's write chain to drain
       aborts.delete(run.id);
+      evictFinished(); // after the final write: the snapshot was already redacted with this run's secrets
     }
   }
 

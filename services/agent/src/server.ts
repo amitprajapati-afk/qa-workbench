@@ -2,7 +2,7 @@ import { CostLedger } from "./cost.js";
 import { envNumber } from "./env.js";
 import { DEV_ORIGINS, listenHost, loadIdentityConfig } from "./identity.js";
 import { parseAllowedOrigins } from "./requestGuard.js";
-import { cleanupRuns } from "./retention.js";
+import { cleanupRuns, removeOrphanTmp } from "./retention.js";
 import { LocalChromiumProvider } from "./browser/provider.js";
 import { createServer } from "./app.js";
 import { loadProjectsLenient } from "./projects.js";
@@ -42,6 +42,9 @@ process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 
 const RUN_RETENTION_DAYS = envNumber("RUN_RETENTION_DAYS", 30, { min: 1 });
+void removeOrphanTmp(RUNS_DIR)
+  .then((n) => n > 0 && console.log(`startup: removed ${n} orphan .json.tmp file(s)`))
+  .catch((e) => console.error("orphan tmp cleanup failed", e));
 void cleanupRuns(RUNS_DIR, RUN_RETENTION_DAYS)
   .then((n) => n > 0 && console.log(`retention: deleted ${n} run file(s) older than ${RUN_RETENTION_DAYS} days`))
   .catch((e) => console.error("retention cleanup failed", e));

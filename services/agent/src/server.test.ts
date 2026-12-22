@@ -384,6 +384,47 @@ describe("terminal status is never overwritten", () => {
   });
 });
 
+describe("memory bound", () => {
+  it("keeps only the most recent finished runs in memory; all stay on disk", async () => {
+    const { call, app } = await start({ maxRetainedRuns: 2 });
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const run = (await (await call("POST", "/runs", { prompt: "x", url: "https://a.test" })).json()) as Run;
+      ids.push(run.id);
+      await settled(call, run.id, "passed");
+      await waitFor(() => readFile(join(runsDir, `${run.id}.json`), "utf8").then((t) => (JSON.parse(t) as Run).status === "passed", () => false));
+      await new Promise((r) => setTimeout(r, 5)); // distinct createdAt
+    }
+    await waitFor(() => app.runs.size <= 2);
+    expect([...app.runs.keys()].sort()).toEqual(ids.slice(2).sort());
+    const listed = (await (await call("GET", "/runs")).json()) as Run[];
+    expect(listed.map((r) => r.id).sort()).toEqual(ids.slice(2).sort());
+  });
+  it("never evicts a run that is still running", async () => {
+    const gates = new Map<string, ReturnType<typeof deferred>>();
+    const runner: RunnerFn = async (run, _p, _e, emit) => {
+      if (run.prompt === "hold") {
+        const g = deferred();
+        gates.set(run.id, g);
+        await g.promise;
+      }
+      run.status = "passed";
+      emit({ type: "run.status", runId: run.id, status: "passed" });
+    };
+    const { call, app } = await start({ maxRetainedRuns: 1, runner });
+    const held = (await (await call("POST", "/runs", { prompt: "hold", url: "https://a.test" })).json()) as Run;
+    await waitFor(() => gates.has(held.id));
+    for (let i = 0; i < 3; i++) {
+      const r = (await (await call("POST", "/runs", { prompt: "x", url: "https://a.test" })).json()) as Run;
+      await settled(call, r.id, "passed");
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    expect(app.runs.has(held.id)).toBe(true);
+    gates.get(held.id)!.resolve();
+  });
+});
+
 describe("startRun shutdown race", () => {
   it("a shutdown that begins while the request is being resolved yields 503 and no run", async () => {
     const gate = deferred();

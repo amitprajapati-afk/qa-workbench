@@ -27,3 +27,24 @@ export async function cleanupRuns(dir: string, maxAgeDays: number, now: number =
   }
   return deleted;
 }
+
+/** Deletes leftover `*.json.tmp` files (a crash between write and rename). Call once at startup, before any run writes. */
+export async function removeOrphanTmp(dir: string): Promise<number> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return 0;
+  }
+  let deleted = 0;
+  for (const name of names) {
+    if (!name.endsWith(".json.tmp")) continue;
+    try {
+      await unlink(path.join(dir, name));
+      deleted++;
+    } catch {
+      /* raced: skip */
+    }
+  }
+  return deleted;
+}
