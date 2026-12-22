@@ -3,6 +3,8 @@ import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { readFileSync } from "node:fs";
+import WebSocket from "ws";
 import { createServer, routes, type ServerDeps, type RunnerFn } from "./app.js";
 import { CapExceededError, CostLedger } from "./cost.js";
 import { loadIdentityConfig } from "./identity.js";
@@ -381,6 +383,52 @@ describe("terminal status is never overwritten", () => {
     await settled(call, run.id, "passed");
     await new Promise((r) => setTimeout(r, 50));
     expect((await getRun(call, run.id))?.status).toBe("passed");
+  });
+});
+
+describe("secrets typed into the prompt", () => {
+  const SECRET = "hunter2-secret";
+  it("are redacted on every sink (disk, GET /runs, WS events, 201) while the agent gets the real prompt", async () => {
+    const seen: string[] = [];
+    const runner: RunnerFn = async (run, _p, _e, emit) => {
+      seen.push(run.prompt);
+      run.status = "passed";
+      emit({ type: "run.status", runId: run.id, status: "passed" });
+    };
+    const { call, base } = await start({ runner });
+    const messages: string[] = [];
+    const ws = new WebSocket(base.replace("http", "ws") + "/ws");
+    ws.on("message", (m) => messages.push(String(m)));
+    await new Promise((r) => ws.once("open", r));
+    const res = await call("POST", "/runs", { prompt: `log in with ${SECRET} now`, project: "shop", env: "prod" });
+    const body = await res.text();
+    const run = JSON.parse(body) as Run;
+    await settled(call, run.id, "passed");
+    let file = "";
+    await waitFor(() => {
+      try {
+        file = readFileSync(join(runsDir, `${run.id}.json`), "utf8");
+      } catch {
+        return undefined;
+      }
+      return file.includes('"status": "passed"') ? true : undefined;
+    });
+    const list = await (await call("GET", "/runs")).text();
+    ws.close();
+    expect(seen).toEqual([`log in with ${SECRET} now`]);
+    for (const text of [body, file, list, messages.join("\n")]) {
+      expect(text).not.toContain(SECRET);
+      expect(text).toContain("log in with [redacted] now");
+    }
+  });
+  it("a secret shorter than 4 chars is not redacted (by design)", async () => {
+    await writeFile(
+      join(projectsDir, "tiny.json"),
+      JSON.stringify({ name: "tiny", credentials: { PW: "TINY_VAR" }, envs: { t: { baseURL: "https://t.test", kind: "test" } } }),
+    );
+    const { call } = await start({ env: { TINY_VAR: "abc" } });
+    const res = await call("POST", "/runs", { prompt: "type abc", project: "tiny", env: "t" });
+    expect(((await res.json()) as Run).prompt).toBe("type abc");
   });
 });
 
