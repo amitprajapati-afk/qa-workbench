@@ -1,9 +1,10 @@
 import type { Project } from "./projects.js";
+import { MIN_SECRET_LENGTH } from "./redact.js";
 
-/** Secret NAMES (keys of project.credentials) whose env var is currently set to a non-empty value. Never values or env var names. */
+/** Secret NAMES (keys of project.credentials) whose env var is set to a value of at least MIN_SECRET_LENGTH chars (shorter ones cannot be redacted, so they are unusable). Never values or env var names. */
 export function availableSecretNames(project: Project | undefined, env: NodeJS.ProcessEnv): string[] {
   return Object.entries(project?.credentials ?? {})
-    .filter(([, varName]) => Boolean(env[varName]))
+    .filter(([, varName]) => (env[varName]?.length ?? 0) >= MIN_SECRET_LENGTH)
     .map(([name]) => name);
 }
 

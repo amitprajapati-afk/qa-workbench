@@ -2,7 +2,7 @@ import { chromium } from "playwright-core";
 import type { Project } from "./projects.js";
 import type { Step } from "./types.js";
 import { browserActionAllowed, type HookContext } from "./stepGuard.js";
-import { redact } from "./redact.js";
+import { MIN_SECRET_LENGTH, redact } from "./redact.js";
 import { availableSecretNames } from "./secretsPrompt.js";
 
 /** Minimal slice of playwright's Browser that fill_secret needs (injectable for tests). */
@@ -53,6 +53,10 @@ export function makeFillSecret(o: {
     }
     const value = o.env[varName];
     if (!value) return err(`Secret "${secretName}" is not configured on the server.`);
+    // Redaction ignores short values, so filling one could leak it into snapshots/events: refuse.
+    if (value.length < MIN_SECRET_LENGTH) {
+      return err(`Secret "${secretName}" is too short to be redacted safely (minimum ${MIN_SECRET_LENGTH} characters) and cannot be used.`);
+    }
 
     let browser: CdpBrowser | undefined;
     try {

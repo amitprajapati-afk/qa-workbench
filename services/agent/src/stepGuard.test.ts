@@ -237,6 +237,14 @@ describe("one running step at a time", () => {
     expect(state.halted).toBe(false);
     expect(a.events).toEqual([]);
   });
+  it("a step awaiting approval also blocks starting another step", async () => {
+    const a = setup({ envKind: "test" } as Partial<Run>, { status: "awaiting_approval" });
+    const second: Step = { index: 2, text: "next", status: "pending" };
+    a.run.steps = [a.step, second];
+    const r = await guardReportStep({ run: a.run, step: second, status: "running", gate: gateReturning("approved"), emit: a.emit, state: newGuardState() });
+    expect(r.proceed).toBe(false);
+    expect(second.status).toBe("pending");
+  });
   it("re-reporting the same step as running is still allowed; after it passes the next may start", async () => {
     const a = setup({ envKind: "test" } as Partial<Run>, { status: "running" });
     const second: Step = { index: 2, text: "next", status: "pending" };

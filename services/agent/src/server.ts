@@ -42,9 +42,13 @@ process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 
 const RUN_RETENTION_DAYS = envNumber("RUN_RETENTION_DAYS", 30, { min: 1 });
-void removeOrphanTmp(RUNS_DIR)
-  .then((n) => n > 0 && console.log(`startup: removed ${n} orphan .json.tmp file(s)`))
-  .catch((e) => console.error("orphan tmp cleanup failed", e));
+// Awaited before listen(): an early cost write must not race the sweep and lose its tmp file.
+try {
+  const n = await removeOrphanTmp(RUNS_DIR);
+  if (n > 0) console.log(`startup: removed ${n} orphan .json.tmp file(s)`);
+} catch (e) {
+  console.error("orphan tmp cleanup failed", e);
+}
 void cleanupRuns(RUNS_DIR, RUN_RETENTION_DAYS)
   .then((n) => n > 0 && console.log(`retention: deleted ${n} run file(s) older than ${RUN_RETENTION_DAYS} days`))
   .catch((e) => console.error("retention cleanup failed", e));

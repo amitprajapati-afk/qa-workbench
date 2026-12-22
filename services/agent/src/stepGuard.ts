@@ -47,8 +47,9 @@ export async function guardRunningStep(o: {
     return { proceed: false, message: `step ${step.index} is already ${step.status}` };
   }
   // Steps run strictly one at a time: the browser guard keys off "exactly one running step".
-  const other = run.steps?.find((s) => s.index !== step.index && s.status === "running");
-  if (other) return { proceed: false, message: `step ${other.index} is still running; report it passed or failed before starting step ${step.index}` };
+  // A step awaiting approval also occupies the slot (fail closed).
+  const other = run.steps?.find((s) => s.index !== step.index && (s.status === "running" || s.status === "awaiting_approval"));
+  if (other) return { proceed: false, message: `step ${other.index} is still ${other.status}; report it passed or failed before starting step ${step.index}` };
   const emitStep = () => emit({ type: "step", runId: run.id, step: { ...step } });
   const setRun = (status: Run["status"]) => {
     run.status = status;

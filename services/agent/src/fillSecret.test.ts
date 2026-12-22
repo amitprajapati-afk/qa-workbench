@@ -49,6 +49,15 @@ describe("fill_secret", () => {
     expect(text(r)).not.toContain(VALUE);
     expect(f.close).toHaveBeenCalledTimes(1);
   });
+  it("refuses a secret shorter than the redaction minimum, without connecting or echoing it", async () => {
+    const f = fake();
+    const r = await make({ connect: f.connect, env: { QA_PASS: "ab1" } })({ label: "Password", secretName: "password" });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("password");
+    expect(text(r)).not.toContain("ab1");
+    expect(f.connect).not.toHaveBeenCalled();
+    expect(f.fills).toEqual([]);
+  });
   it("falls back to placeholder", async () => {
     const f = fake({ labelCount: 0 });
     const r = await make({ connect: f.connect })({ label: "Pw", secretName: "password" });

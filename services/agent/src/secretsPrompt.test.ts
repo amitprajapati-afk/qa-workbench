@@ -15,6 +15,11 @@ describe("describeSecrets", () => {
     expect(describeSecrets(project, { ...env, ENV_P_X: "" })).not.toContain("SAUCE_PASS");
     expect(describeSecrets(project, env)).not.toContain("UNSET");
   });
+  it("omits names whose value is shorter than the redaction minimum", () => {
+    const t = describeSecrets(project, { ...env, ENV_P_X: "abc" });
+    expect(t).not.toContain("SAUCE_PASS");
+    expect(t).toContain("SAUCE_USER");
+  });
   it("never includes values or env var names", () => {
     const t = describeSecrets(project, env);
     for (const s of ["val-user-1", "val-pass-2", "ENV_U_X", "ENV_P_X", "ENV_NONE_X"]) expect(t).not.toContain(s);
