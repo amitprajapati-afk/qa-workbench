@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, readdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CostLedger, CapExceededError, recordRunCost, capReachedMessage, estimateCostUsd, RunCostTracker } from "./cost.js";
+import { CostLedger, CapExceededError, LedgerCorruptError, recordRunCost, capReachedMessage, estimateCostUsd, RunCostTracker } from "./cost.js";
 import type { Run, WorkbenchEvent } from "./types.js";
 
 let dir: string;
@@ -51,6 +51,28 @@ describe("CostLedger", () => {
     const l = new CostLedger(path.join(dir, "file.txt", "nope"), 10);
     await expect(l.add(1)).rejects.toBeDefined();
     await expect(l.add(1)).rejects.toBeDefined(); // still runs (and fails), not hung
+  });
+});
+
+describe("CostLedger hardening", () => {
+  it("add rejects NaN, Infinity and negative amounts and leaves the file untouched", async () => {
+    const l = new CostLedger(dir, 10);
+    await l.add(1);
+    for (const bad of [NaN, Infinity, -1]) await expect(l.add(bad)).rejects.toThrow(/invalid cost/);
+    expect(await l.todayTotal()).toBe(1);
+  });
+  it("a corrupt (non-JSON) ledger file fails closed with LedgerCorruptError", async () => {
+    const l = new CostLedger(dir, 10, () => new Date(2026, 0, 5));
+    await writeFile(path.join(dir, "cost-2026-01-05.json"), "{not json");
+    await expect(l.assertUnderCap()).rejects.toBeInstanceOf(LedgerCorruptError);
+    await expect(l.add(1)).rejects.toBeInstanceOf(LedgerCorruptError);
+  });
+  it("valid JSON with a bad totalUsd fails closed instead of resetting to 0", async () => {
+    const l = new CostLedger(dir, 10, () => new Date(2026, 0, 5));
+    for (const body of ['{"totalUsd":"5"}', '{"totalUsd":-3}', "{}", "null", '{"totalUsd":null}']) {
+      await writeFile(path.join(dir, "cost-2026-01-05.json"), body);
+      await expect(l.assertUnderCap()).rejects.toBeInstanceOf(LedgerCorruptError);
+    }
   });
 });
 
@@ -133,6 +155,25 @@ describe("RunCostTracker", () => {
     await t.finish();
     expect(added).toEqual([0.5]);
     expect(run.costEstimated).toBeUndefined();
+  });
+  it("result with total_cost_usd 0 is recorded as 0 and suppresses the estimate", async () => {
+    const { run, added, t } = setup();
+    t.addUsage({ output_tokens: 1_000_000 });
+    await t.onResult({ type: "result", total_cost_usd: 0 });
+    await t.finish();
+    expect(run.costUsd).toBe(0);
+    expect(added).toEqual([0]);
+    expect(run.costEstimated).toBeUndefined();
+  });
+  it("usage from assistant messages sharing a message id is counted once (latest wins)", async () => {
+    const { added, t } = setup();
+    t.addUsage({ input_tokens: 100, output_tokens: 1 }, "msg_1");
+    t.addUsage({ input_tokens: 100, output_tokens: 1_000_000 }, "msg_1");
+    t.addUsage({ input_tokens: 100, output_tokens: 1_000_000 }, "msg_1");
+    t.addUsage({ output_tokens: 1_000_000 }, "msg_2");
+    t.addUsage({ output_tokens: 1_000_000 }); // no id: always counted
+    await t.finish();
+    expect(added[0]).toBeCloseTo(45 + 100 / 1_000_000 * 3, 6);
   });
   it("result without a valid cost falls back to the estimate", async () => {
     const { added, t } = setup();

@@ -4,7 +4,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { runAgent } from "./agent.js";
 import { ApprovalGate, approvalTimeoutFor } from "./approvals.js";
 import { Screencast } from "./screencast.js";
-import { CapExceededError, capReachedMessage, type CostSink } from "./cost.js";
+import { CapExceededError, LedgerCorruptError, capReachedMessage, type CostSink } from "./cost.js";
 import { checkHttp, checkUpgrade, parseJsonBody } from "./requestGuard.js";
 import { DEV_ORIGINS, WsTickets, corsHeaders, resolveUser, type IdentityConfig } from "./identity.js";
 import { collectSecrets, redactDeep } from "./redact.js";
@@ -101,6 +101,10 @@ route("POST", /^\/runs$/, "/runs", async ({ req, res, user }, a) => {
     return json(res, 201, redactDeep(run, a.secretsFor(run.id)));
   } catch (err) {
     if (err instanceof ShuttingDownError) return json(res, 503, { error: err.message });
+    if (err instanceof LedgerCorruptError) {
+      console.error(err.message);
+      return json(res, 503, { error: "cost ledger unavailable; runs are refused until it is repaired" });
+    }
     if (err instanceof CapExceededError) return json(res, 429, { error: err.message });
     if (err instanceof RequestError) return json(res, 400, { error: err.message });
     throw err;

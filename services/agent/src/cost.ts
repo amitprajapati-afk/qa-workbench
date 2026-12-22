@@ -8,6 +8,13 @@ export class CapExceededError extends Error {
   }
 }
 
+/** The cost ledger file is unreadable or holds an invalid total. Runs are refused until an operator fixes it. */
+export class LedgerCorruptError extends Error {
+  constructor(file: string, detail: string) {
+    super(`cost ledger unreadable (${path.basename(file)}: ${detail}); refusing runs until it is fixed`);
+  }
+}
+
 /** The slice of the ledger that runAgent needs. */
 export interface CostSink {
   add(usd: number): Promise<void>;
@@ -33,13 +40,25 @@ export class CostLedger implements CostSink {
   }
 
   private async read(file: string): Promise<number> {
+    let text: string;
     try {
-      const data = JSON.parse(await readFile(file, "utf8")) as { totalUsd?: unknown };
-      return typeof data.totalUsd === "number" && Number.isFinite(data.totalUsd) ? data.totalUsd : 0;
+      text = await readFile(file, "utf8");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
       throw err;
     }
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new LedgerCorruptError(file, "not valid JSON");
+    }
+    const total = (data as { totalUsd?: unknown } | null)?.totalUsd;
+    // Fail closed: a bad total must never silently reset today's spend to 0.
+    if (typeof total !== "number" || !Number.isFinite(total) || total < 0) {
+      throw new LedgerCorruptError(file, "invalid totalUsd");
+    }
+    return total;
   }
 
   todayTotal(): Promise<number> {
@@ -47,6 +66,9 @@ export class CostLedger implements CostSink {
   }
 
   add(usd: number): Promise<void> {
+    if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) {
+      return Promise.reject(new Error(`invalid cost amount: ${String(usd)}`));
+    }
     const next = this.chain.then(async () => {
       const file = this.file();
       const total = (await this.read(file)) + usd;
@@ -134,7 +156,8 @@ const tokens = (v: unknown): number => (typeof v === "number" && Number.isFinite
  * `result` message arrives, otherwise an estimate from accumulated assistant-message usage.
  */
 export class RunCostTracker {
-  private tally: UsageTally = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
+  private byId = new Map<string, UsageTally>();
+  private anonymous: UsageTally = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 };
   private done = false;
 
   constructor(
@@ -144,12 +167,38 @@ export class RunCostTracker {
     private readonly emit: (e: WorkbenchEvent) => void,
   ) {}
 
-  addUsage(usage: unknown): void {
+  /**
+   * The SDK may emit several assistant messages carrying the same `message.id` (one per content
+   * block) with the same or growing usage: per id, the latest usage replaces the earlier one.
+   * Messages without an id are always counted.
+   */
+  addUsage(usage: unknown, messageId?: string): void {
     const u = (usage ?? {}) as Record<string, unknown>;
-    this.tally.input += tokens(u.input_tokens);
-    this.tally.output += tokens(u.output_tokens);
-    this.tally.cacheRead += tokens(u.cache_read_input_tokens);
-    this.tally.cacheCreate += tokens(u.cache_creation_input_tokens);
+    const t = {
+      input: tokens(u.input_tokens),
+      output: tokens(u.output_tokens),
+      cacheRead: tokens(u.cache_read_input_tokens),
+      cacheCreate: tokens(u.cache_creation_input_tokens),
+    };
+    if (messageId) {
+      this.byId.set(messageId, t);
+      return;
+    }
+    this.anonymous.input += t.input;
+    this.anonymous.output += t.output;
+    this.anonymous.cacheRead += t.cacheRead;
+    this.anonymous.cacheCreate += t.cacheCreate;
+  }
+
+  private tally(): UsageTally {
+    const sum = { ...this.anonymous };
+    for (const t of this.byId.values()) {
+      sum.input += t.input;
+      sum.output += t.output;
+      sum.cacheRead += t.cacheRead;
+      sum.cacheCreate += t.cacheCreate;
+    }
+    return sum;
   }
 
   async onResult(msg: { type?: string; total_cost_usd?: unknown }): Promise<void> {
@@ -162,7 +211,7 @@ export class RunCostTracker {
   async finish(): Promise<void> {
     if (this.done) return;
     this.done = true;
-    const est = estimateCostUsd(this.tally, this.rates);
+    const est = estimateCostUsd(this.tally(), this.rates);
     if (!(est > 0)) return;
     this.run.costEstimated = true;
     await recordRunCost(this.run, { total_cost_usd: est }, this.ledger, this.emit);

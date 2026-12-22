@@ -177,7 +177,7 @@ export async function runAgent(
       loggedInit = true;
       logInit(run.id, m); // server-side only; never broadcast
     } else if (m.type === "assistant") {
-      costs.addUsage(m.message?.usage);
+      costs.addUsage(m.message?.usage, typeof m.message?.id === "string" ? m.message.id : undefined);
       for (const block of m.message?.content ?? []) {
         if (block.type === "text" && block.text?.trim()) {
           emit({ type: "agent.text", runId: run.id, text: block.text });

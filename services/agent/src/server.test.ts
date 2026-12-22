@@ -201,6 +201,17 @@ describe("POST /runs", () => {
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ error: "daily cost cap of $0 reached" });
   });
+  it("a corrupt cost ledger file returns 503 (fail closed), not an opaque 500", async () => {
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    await mkdir(runsDir, { recursive: true });
+    await writeFile(join(runsDir, `cost-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.json`), "garbage");
+    const { call, calls } = await start();
+    const res = await call("POST", "/runs", { prompt: "x", url: "https://adhoc.test" });
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toMatch(/ledger/i);
+    expect(calls).toEqual([]);
+  });
   it("redacts secrets in the 201 body", async () => {
     const { call } = await start();
     const res = await call("POST", "/runs", { prompt: "log in with hunter2-secret now", project: "shop", env: "prod" });
