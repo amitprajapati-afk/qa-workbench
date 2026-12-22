@@ -355,6 +355,59 @@ describe("run persistence and end states", () => {
   });
 });
 
+describe("terminal status is never overwritten", () => {
+  it("a runner that passes and then throws stays passed", async () => {
+    const runner: RunnerFn = async (run, _p, _e, emit) => {
+      run.status = "passed";
+      emit({ type: "run.status", runId: run.id, status: "passed" });
+      throw new Error("late boom");
+    };
+    const { call } = await start({ runner });
+    const run = (await (await call("POST", "/runs", { prompt: "x", url: "https://a.test" })).json()) as Run;
+    await settled(call, run.id, "passed");
+    await new Promise((r) => setTimeout(r, 50));
+    const end = await getRun(call, run.id);
+    expect(end?.status).toBe("passed");
+    expect(end?.error).toBeUndefined();
+  });
+  it("a runner that passes after the run timeout fired stays passed", async () => {
+    const runner: RunnerFn = async (run, _p, _e, emit, signal) => {
+      await new Promise((r) => signal.addEventListener("abort", r, { once: true }));
+      run.status = "passed";
+      emit({ type: "run.status", runId: run.id, status: "passed" });
+    };
+    const { call } = await start({ runner, runTimeoutMs: 50 });
+    const run = (await (await call("POST", "/runs", { prompt: "x", url: "https://a.test" })).json()) as Run;
+    await settled(call, run.id, "passed");
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await getRun(call, run.id))?.status).toBe("passed");
+  });
+});
+
+describe("startRun shutdown race", () => {
+  it("a shutdown that begins while the request is being resolved yields 503 and no run", async () => {
+    const gate = deferred();
+    let entered!: () => void;
+    const inResolve = new Promise<void>((r) => (entered = r));
+    const { call, app, calls } = await start({
+      resolveRequest: async (...a) => {
+        entered();
+        await gate.promise;
+        return (await import("./resolveRequest.js")).resolveRequest(...a);
+      },
+    });
+    const pending = call("POST", "/runs", { prompt: "x", url: "https://a.test" });
+    await inResolve;
+    const down = app.shutdown();
+    gate.resolve();
+    const res = await pending;
+    expect(res.status).toBe(503);
+    await down;
+    expect(app.runs.size).toBe(0);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("graceful shutdown", () => {
   it("returns 503 for new runs once shutting down and ends in-flight runs", async () => {
     const started: string[] = [];

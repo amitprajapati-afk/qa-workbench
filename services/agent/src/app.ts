@@ -246,14 +246,17 @@ export function createServer(deps: ServerDeps) {
                     void persist(run);
                   }, ac.signal, lease.cdpEndpoint, ledger, gate),
             );
-            if (timedOut) setStatus(run, "error", "run timed out");
-            else if (!isTerminal(run.status)) {
-              setStatus(run, "error", ac.signal.aborted ? "run stopped" : "agent ended without a result");
+            if (!isTerminal(run.status)) {
+              if (timedOut) setStatus(run, "error", "run timed out");
+              else setStatus(run, "error", ac.signal.aborted ? "run stopped" : "agent ended without a result");
             }
           } catch (err) {
-            if (timedOut) setStatus(run, "error", "run timed out");
-            else if (ac.signal.aborted) setStatus(run, "error", "run stopped");
-            else setStatus(run, "error", err instanceof Error ? err.message : String(err));
+            // Never overwrite a status the run already reached (e.g. passed, then a late throw).
+            if (!isTerminal(run.status)) {
+              if (timedOut) setStatus(run, "error", "run timed out");
+              else if (ac.signal.aborted) setStatus(run, "error", "run stopped");
+              else setStatus(run, "error", err instanceof Error ? err.message : String(err));
+            }
           } finally {
             clearTimeout(timer);
             gate.cancelRun(run.id);
@@ -266,7 +269,9 @@ export function createServer(deps: ServerDeps) {
       );
     } catch (err) {
       // Only reachable when the run was stopped while still queued (task never started).
-      if (err instanceof DOMException && err.name === "AbortError") {
+      if (isTerminal(run.status)) {
+        /* already ended: keep it */
+      } else if (err instanceof DOMException && err.name === "AbortError") {
         setStatus(run, "failed", "stopped before start");
       } else {
         setStatus(run, "error", err instanceof Error ? err.message : String(err));

@@ -99,3 +99,27 @@ describe("RunQueue", () => {
     await expect(good).resolves.toBe("ok");
   });
 });
+
+describe("RunQueue abort at slot handoff", () => {
+  it("a waiter aborted right as it receives the slot does not run, and the slot is passed on", async () => {
+    const q = new RunQueue(1);
+    const live = new AbortController();
+    let release!: () => void;
+    const first = q.run(() => new Promise<void>((r) => (release = r)), { signal: live.signal });
+    // Fake signal: the abort lands exactly when the queue detaches its listener (the handoff).
+    const state = { aborted: false };
+    const fake = {
+      get aborted() { return state.aborted; },
+      addEventListener: () => {},
+      removeEventListener: () => { state.aborted = true; },
+    } as unknown as AbortSignal;
+    const ran: string[] = [];
+    const second = q.run(async () => void ran.push("second"), { signal: fake });
+    const third = q.run(async () => void ran.push("third"), { signal: live.signal });
+    release();
+    await first;
+    await expect(second).rejects.toMatchObject({ name: "AbortError" });
+    await third;
+    expect(ran).toEqual(["third"]);
+  });
+});

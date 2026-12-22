@@ -44,7 +44,12 @@ export class RunQueue {
     } else {
       this.active++;
     }
-    // Slot is ours here (handed over directly by release() when we waited).
+    // Slot is ours here (handed over directly by release() when we waited). An abort that landed
+    // after the hand-off must not start the task: pass the slot on and fail as aborted.
+    if (signal.aborted) {
+      this.release();
+      throw abortError();
+    }
     try {
       return await task();
     } finally {
