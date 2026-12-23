@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 html, body {
@@ -11,34 +11,40 @@ html, body {
 }
 
 body {
-  @apply bg-chassis text-paper antialiased;
+  @apply bg-cream text-ink antialiased;
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(255, 200, 61, 0.35), transparent 32%),
+    radial-gradient(circle at 92% 4%, rgba(255, 122, 184, 0.28), transparent 30%),
+    radial-gradient(circle at 80% 96%, rgba(79, 195, 247, 0.28), transparent 34%),
+    radial-gradient(rgba(27, 26, 46, 0.12) 1px, transparent 1px);
+  background-size: auto, auto, auto, 22px 22px;
+  background-attachment: fixed;
 }
 
-/* Chart-recorder paper: faint horizontal ruling behind the step tape. */
-.tape {
-  background-color: theme("colors.paper");
+@keyframes pulse-pop {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(61, 90, 254, 0.5); }
+  50% { transform: scale(1.08); box-shadow: 0 0 0 6px rgba(61, 90, 254, 0); }
+}
+.running-dot { animation: pulse-pop 1.4s ease-in-out infinite; }
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.rise { animation: rise 0.4s ease-out both; }
+
+.stripes {
   background-image: repeating-linear-gradient(
-    to bottom,
-    transparent 0,
-    transparent 27px,
-    rgba(20, 25, 30, 0.08) 27px,
-    rgba(20, 25, 30, 0.08) 28px
+    -45deg, #FFC83D 0 10px, #1B1A2E 10px 20px
   );
+  background-size: 28px 28px;
 }
 
-/* Steady amber pulse only while a step is running; respects reduced motion. */
-@keyframes trace {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
-}
-.running-dot {
-  animation: trace 1.2s ease-in-out infinite;
-}
 @media (prefers-reduced-motion: reduce) {
-  .running-dot { animation: none; }
+  .running-dot, .rise { animation: none; }
 }
 
 :focus-visible {
-  outline: 2px solid theme("colors.amber");
+  outline: 3px solid theme("colors.primary");
   outline-offset: 2px;
 }

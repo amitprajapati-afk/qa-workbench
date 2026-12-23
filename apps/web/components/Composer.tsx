@@ -24,6 +24,7 @@ export function Composer({
   const [envChoice, setEnvChoice] = useState("");
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(true);
 
   const adhoc = choice === ADHOC || projects.length === 0;
   const project = adhoc ? undefined : (projects.find((p) => p.name === choice) ?? projects[0]);
@@ -49,21 +50,86 @@ export function Composer({
     }
   };
 
+  const field =
+    "rounded-lg border-2 border-line bg-card px-3 py-1.5 font-medium text-ink shadow-pop-sm disabled:opacity-60";
+  const examples = [
+    "Log in, add the first product to the cart and check the cart badge shows 1.",
+    "Open the homepage and check the main navigation links all load.",
+    "Search for a product, open it, and verify the price and title are shown.",
+  ];
+
+  if (!open) {
+    return (
+      <div className="flex items-center gap-3 rounded-xl border-2 border-line bg-card px-4 py-2 shadow-pop">
+        <button
+          onClick={() => setOpen(true)}
+          title="Show the test box"
+          aria-label="Show the test box"
+          className="flex h-8 w-8 flex-none items-center justify-center rounded-lg border-2 border-line bg-sky/50 font-extrabold shadow-pop-sm"
+        >
+          ˄
+        </button>
+        <span className="font-display text-lg font-extrabold">Describe your test</span>
+        <span className="min-w-0 flex-1 truncate text-sm text-soft">{prompt || "Nothing written yet"}</span>
+        {error && <span className="text-sm font-extrabold text-coral">{error}</span>}
+        {busy && (
+          <button
+            onClick={onStop}
+            className="rounded-xl border-2 border-line bg-coral px-4 py-1 font-display font-extrabold text-white shadow-pop-sm"
+          >
+            ■ Stop run
+          </button>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="rounded-lg border border-seam bg-panel p-3">
+    <div className="rounded-xl border-2 border-line bg-card p-4 shadow-pop">
+      <div className="mb-1 flex items-center justify-between">
+        <label className="font-display text-lg font-extrabold" htmlFor="prompt">
+          Describe your test
+        </label>
+        <button
+          onClick={() => setOpen(false)}
+          title="Hide the test box"
+          aria-label="Hide the test box"
+          className="flex h-8 w-8 items-center justify-center rounded-lg border-2 border-line bg-card font-extrabold shadow-pop-sm transition"
+        >
+          ˅
+        </button>
+      </div>
       <textarea
+        id="prompt"
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
         }}
-        rows={3}
+        rows={2}
         disabled={busy}
         placeholder="Log in as a guest, add the Transit Backpack to cart, apply a BXGY offer, go to checkout and verify the order ID appears after Pay."
-        className="w-full resize-none rounded-md border border-seam bg-ink px-3 py-2 text-paper placeholder:text-dim/70 disabled:opacity-60"
+        className="w-full resize-none rounded-xl border-2 border-line bg-cream/60 px-3 py-2 text-ink placeholder:text-soft/70 disabled:opacity-60"
       />
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-2 text-sm text-dim">
+      {!busy && !prompt && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="text-sm font-extrabold text-soft">Try:</span>
+          {examples.map((ex, i) => (
+            <button
+              key={ex}
+              type="button"
+              onClick={() => setPrompt(ex)}
+              className={`max-w-xs truncate rounded-full border-2 border-line px-3 py-0.5 text-sm font-medium transition hover:-translate-y-0.5 ${
+                ["bg-sky/50", "bg-pink/50", "bg-sun/60"][i]
+              }`}
+            >
+              {ex}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-2 text-sm font-bold">
           Project
           <select
             value={adhoc ? ADHOC : (project?.name ?? "")}
@@ -72,35 +138,35 @@ export function Composer({
               setEnvChoice("");
             }}
             disabled={busy}
-            className="rounded-md border border-seam bg-ink px-2 py-1 text-paper"
+            className={field}
           >
             {projects.map((p) => (
               <option key={p.name} value={p.name}>
                 {p.name}
               </option>
             ))}
-            <option value={ADHOC}>Ad-hoc URL</option>
+            <option value={ADHOC}>Any website (paste URL)</option>
           </select>
         </label>
         {adhoc ? (
-          <label className="flex items-center gap-2 text-sm text-dim">
-            Or paste a URL
+          <label className="flex items-center gap-2 text-sm font-bold">
+            Website
             <input
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               disabled={busy}
               placeholder="https://example.com"
-              className="w-64 rounded-md border border-seam bg-ink px-2 py-1 text-paper placeholder:text-dim/70"
+              className={`w-64 ${field} placeholder:text-soft/60`}
             />
           </label>
         ) : (
-          <label className="flex items-center gap-2 text-sm text-dim">
+          <label className="flex items-center gap-2 text-sm font-bold">
             Environment
             <select
               value={env?.name ?? ""}
               onChange={(e) => setEnvChoice(e.target.value)}
               disabled={busy}
-              className="rounded-md border border-seam bg-ink px-2 py-1 text-paper"
+              className={field}
             >
               {envs.map((e) => (
                 <option key={e.name} value={e.name}>
@@ -113,26 +179,27 @@ export function Composer({
           </label>
         )}
         {projects.length === 0 && (
-          <span className="text-sm text-dim">
-            {projectsError ?? "No projects yet. Paste a URL or add one in `projects/`"}
+          <span className="text-sm text-soft">
+            {projectsError ?? "No saved projects yet. Paste a URL, or add one in `projects/`."}
           </span>
         )}
         <span className="flex-1" />
-        {error && <span className="text-sm text-fail">{error}</span>}
+        {error && <span className="text-sm font-extrabold text-coral">{error}</span>}
+        {!busy && <span className="hidden text-xs text-soft sm:inline">⌘ + Enter to run</span>}
         {busy ? (
           <button
             onClick={onStop}
-            className="rounded-md border border-fail px-4 py-2 text-sm text-fail hover:bg-fail/10"
+            className="rounded-xl border-2 border-line bg-coral px-6 py-2 font-display text-lg font-extrabold text-white shadow-pop transition active:translate-x-[3px] active:translate-y-[3px] active:shadow-none"
           >
-            Stop run
+            ■ Stop run
           </button>
         ) : (
           <button
             onClick={submit}
             disabled={!prompt.trim() || !ready}
-            className="rounded-md bg-amber px-4 py-2 text-sm font-medium text-ink hover:brightness-110 disabled:opacity-40"
+            className="rounded-xl border-2 border-line bg-primary px-6 py-2 font-display text-lg font-extrabold text-white shadow-pop transition disabled:bg-soft/40 disabled:text-white disabled:shadow-none disabled:hover:translate-y-0"
           >
-            Run test
+            ▶ Run test
           </button>
         )}
       </div>

@@ -1,31 +1,30 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Run, Step } from "@/lib/useWorkbench";
 
-const dot: Record<Step["status"], string> = {
-  pending: "bg-dim/40",
-  running: "bg-amber running-dot",
-  awaiting_approval: "bg-amber",
-  passed: "bg-pass",
-  failed: "bg-fail",
-  skipped: "bg-dim",
+const badge: Record<Step["status"], { cls: string; icon: string; label: string }> = {
+  pending: { cls: "bg-card text-soft", icon: "", label: "Waiting" },
+  running: { cls: "bg-primary text-white running-dot", icon: "▶", label: "Running" },
+  awaiting_approval: { cls: "bg-sun text-ink", icon: "!", label: "Needs approval" },
+  passed: { cls: "bg-mint text-white", icon: "✓", label: "Passed" },
+  failed: { cls: "bg-coral text-white", icon: "✕", label: "Failed" },
+  skipped: { cls: "bg-card text-soft", icon: "–", label: "Skipped" },
 };
 
-/**
- * The step tape: a light strip of ruled paper, like a chart recorder,
- * on which each planned step is printed and marked as it runs.
- */
+/** The step list: each planned step with a colored status badge, plus a progress bar. */
 export function StepTape({
   run,
   pendingApproval = null,
   onApprove,
   onReject,
+  onCollapse,
 }: {
   run: Run | null;
   pendingApproval?: number | null;
   onApprove?: (index: number) => Promise<void>;
   onReject?: (index: number) => Promise<void>;
+  onCollapse?: () => void;
 }) {
   const [decideError, setDecideError] = useState<string | null>(null);
   const [deciding, setDeciding] = useState(false); // both buttons are disabled while a decision is in flight
@@ -41,67 +40,127 @@ export function StepTape({
       setDeciding(false);
     }
   };
+  const activeRef = useRef<HTMLLIElement | null>(null);
+  const activeIndex = run?.steps.find((s) => s.status === "running" || s.status === "awaiting_approval")?.index;
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [activeIndex, run?.status]);
+  const done = run ? run.steps.filter((s) => s.status === "passed" || s.status === "skipped").length : 0;
+  const pct = run && run.steps.length ? Math.round((done / run.steps.length) * 100) : 0;
+  const barColor = run?.status === "failed" || run?.status === "error" ? "bg-coral" : run?.status === "passed" ? "bg-mint" : "bg-primary";
+
   return (
-    <div className="tape flex h-full flex-col overflow-hidden rounded-lg text-ink">
-      <header className="flex items-baseline justify-between border-b border-ink/15 px-4 py-3">
-        <h2 className="text-sm font-medium">Steps</h2>
-        {run && <RunMark status={run.status} count={run.steps} />}
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border-2 border-line bg-card shadow-pop">
+      <header className="border-b-2 border-line bg-pink/40 px-4 py-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-xl font-extrabold">Test steps</h2>
+          <div className="flex items-center gap-2">
+            {run && <RunMark status={run.status} count={run.steps} error={run.error} />}
+            {onCollapse && (
+              <button
+                onClick={onCollapse}
+                title="Hide test steps"
+                aria-label="Hide test steps"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border-2 border-line bg-card font-extrabold shadow-pop-sm transition active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+              >
+                »
+              </button>
+            )}
+          </div>
+        </div>
+        {run && run.steps.length > 0 && (
+          <div className="mt-2 h-3 overflow-hidden rounded-full border-2 border-line bg-card">
+            <div className={`h-full transition-all duration-500 ${barColor}`} style={{ width: `${pct}%` }} />
+          </div>
+        )}
       </header>
 
-      <ol className="flex-1 overflow-y-auto px-4 py-2">
-        {!run && <li className="py-3 text-sm text-ink/60">No run yet.</li>}
-        {run && run.status === "planning" && run.steps.length === 0 && (
-          <li className="py-3 text-sm text-ink/60">Reading your instruction and writing the plan.</li>
-        )}
-        {run?.steps.map((s) => (
-          <li key={s.index} className="flex gap-3 py-[6px] leading-7">
-            <span className={`mt-[9px] h-[10px] w-[10px] flex-none rounded-full ${dot[s.status]}`} />
-            <span className="w-6 flex-none tabular-nums text-ink/50">{s.index}</span>
-            <div className="min-w-0 flex-1">
-              <p className={s.status === "skipped" ? "text-ink/50 line-through" : ""}>{s.text}</p>
-              {s.note && <p className="text-sm text-ink/70">{s.note}</p>}
-              {s.status === "awaiting_approval" && s.index === pendingApproval && (
-                <div className="mt-1 flex items-center gap-2">
-                  <button
-                    onClick={() => decide(onApprove, s.index)}
-                    disabled={deciding}
-                    className="rounded-md bg-amber px-3 py-0.5 text-sm font-medium text-ink hover:brightness-110 disabled:opacity-50"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    onClick={() => decide(onReject, s.index)}
-                    disabled={deciding}
-                    className="rounded-md border border-fail px-3 py-0.5 text-sm text-fail hover:bg-fail/10 disabled:opacity-50"
-                  >
-                    Reject
-                  </button>
-                  {decideError && <span className="text-sm text-fail">{decideError}</span>}
-                </div>
-              )}
-              {s.locator && (
-                <p className="truncate font-mono text-xs text-ink/60" title={s.locator}>
-                  {s.locator}
-                </p>
-              )}
-            </div>
+      <ol className="flex-1 space-y-2 overflow-y-auto p-3">
+        {!run && (
+          <li className="rounded-xl border-2 border-dashed border-line/40 p-4 text-center text-soft">
+            Steps will appear here once you start a test.
           </li>
-        ))}
-        {run?.error && <li className="py-3 text-sm text-fail">{run.error}</li>}
+        )}
+        {run && run.status === "planning" && run.steps.length === 0 && (
+          <li className="flex items-center gap-3 rounded-xl border-2 border-line bg-sky/30 p-3">
+            <span className="running-dot h-3 w-3 rounded-full bg-primary" />
+            Reading your instruction and writing the plan…
+          </li>
+        )}
+        {run?.steps.map((s) => {
+          const b = badge[s.status];
+          const active = s.status === "running" || s.status === "awaiting_approval";
+          return (
+            <li
+              key={s.index}
+              ref={s.index === activeIndex ? activeRef : undefined}
+              className={`rise flex gap-3 rounded-xl border-2 p-3 ${
+                active ? "border-line bg-sun/20 shadow-pop-sm" : s.status === "failed" ? "border-coral bg-coral/10" : "border-line/20 bg-card"
+              }`}
+            >
+              <span
+                title={b.label}
+                className={`flex h-8 w-8 flex-none items-center justify-center rounded-full border-2 border-line text-sm font-extrabold ${b.cls}`}
+              >
+                {b.icon || s.index}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className={`font-medium ${s.status === "skipped" ? "text-soft line-through" : ""}`}>{s.text}</p>
+                {s.note && <p className="mt-0.5 text-sm text-soft">{s.note}</p>}
+                {s.status === "awaiting_approval" && s.index === pendingApproval && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => decide(onApprove, s.index)}
+                      disabled={deciding}
+                      className="rounded-lg border-2 border-line bg-mint px-4 py-1 text-sm font-bold text-white shadow-pop-sm transition active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-50"
+                    >
+                      ✓ Approve
+                    </button>
+                    <button
+                      onClick={() => decide(onReject, s.index)}
+                      disabled={deciding}
+                      className="rounded-lg border-2 border-line bg-card px-4 py-1 text-sm font-bold text-coral shadow-pop-sm transition active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-50"
+                    >
+                      ✕ Reject
+                    </button>
+                    {decideError && <span className="text-sm text-coral">{decideError}</span>}
+                  </div>
+                )}
+                {s.locator && (
+                  <p className="mt-1 truncate font-mono text-xs text-soft" title={s.locator}>
+                    {s.locator}
+                  </p>
+                )}
+              </div>
+            </li>
+          );
+        })}
+        {run?.error && (
+          <li className="rounded-xl border-2 border-coral bg-coral/10 p-3 font-medium text-coral">{run.error}</li>
+        )}
       </ol>
     </div>
   );
 }
 
-function RunMark({ status, count }: { status: Run["status"]; count: Step[] }) {
+function RunMark({ status, count, error }: { status: Run["status"]; count: Step[]; error?: string | null }) {
+  const stopped = typeof error === "string" && /^(run stopped|stopped before start)/.test(error);
   const passed = count.filter((s) => s.status === "passed").length;
   const label =
     status === "planning" ? "Planning"
     : status === "running" ? `${passed} of ${count.length} passed`
     : status === "passed" ? "All steps passed"
+    : stopped ? "Stopped by you"
+    : status === "awaiting_approval" ? "Waiting for your approval"
     : status === "failed" ? "Stopped on failure"
     : "Run error";
   const tone =
-    status === "passed" ? "text-pass" : status === "failed" || status === "error" ? "text-fail" : "text-ink/70";
-  return <span className={`text-sm ${tone}`}>{label}</span>;
+    status === "passed" ? "bg-mint text-white"
+    : stopped ? "bg-sun text-ink"
+    : status === "failed" || status === "error" ? "bg-coral text-white"
+    : status === "awaiting_approval" ? "bg-sun text-ink"
+    : "bg-card text-ink";
+  return (
+    <span className={`rounded-full border-2 border-line px-3 py-0.5 text-sm font-bold ${tone}`}>{label}</span>
+  );
 }
